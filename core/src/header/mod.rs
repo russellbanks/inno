@@ -1431,22 +1431,23 @@ impl fmt::Debug for Header {
             .field("NumComponentEntries", &self.component_count())
             .field("NumTaskEntries", &self.task_count())
             .field("NumDirEntries", &self.directory_count())
+            .field("NumISSigKeyEntries", &self.is_sig_keys_count())
             .field("NumFileEntries", &self.file_count())
             .field("NumFileLocationEntries", &self.file_location_entry_count())
             .field("NumIconEntries", &self.icon_count())
             .field("NumIniEntries", &self.ini_entry_count())
             .field("NumRegistryEntries", &self.registry_entry_count())
             .field(
+                "NumInstallDeleteEntries",
+                &self.install_delete_entry_count(),
+            )
+            .field(
                 "NumUninstallDeleteEntries",
                 &self.uninstall_delete_entry_count(),
             )
-            .field(
-                "NumUninstallRunEntries",
-                &self.uninstall_delete_entry_count(),
-            )
+            .field("NumRunEntries", &self.run_entry_count())
+            .field("NumUninstallRunEntries", &self.uninstall_run_entry_count())
             .field("CompiledCodeVersion", &self.compiled_code_version())
-            .field("RunEntryCount", &self.run_entry_count())
-            .field("UninstallRunEntryCount", &self.uninstall_run_entry_count())
             .field("BackColor", &self.background_color())
             .field("BackColor2", &self.background_color2())
             .field("WizardImageBackColor", &self.image_background_color())

@@ -156,11 +156,13 @@ impl File {
         Ok(file)
     }
 
-    /// Returns the source file path as a string slice.
+    /// Returns the path of the source file. For an external file, this is the
+    /// path the file is copied from at install time, such as `{src}\readme.txt`.
+    #[doc(alias = "SourceFilename")]
     #[must_use]
     #[inline]
-    pub fn source(&self) -> Option<&str> {
-        self.source.as_deref()
+    pub fn source(&self) -> Option<InnoPath<'_>> {
+        self.source.as_deref().map(InnoPath::new)
     }
 
     /// Returns the path the file is installed to, such as `{app}\bin\foo.dll`.

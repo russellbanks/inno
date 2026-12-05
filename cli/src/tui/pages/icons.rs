@@ -20,9 +20,11 @@ pub fn table(icons: &[Icon]) -> EntryTable<'_, Icon> {
                 icon.parameters().unwrap_or_default().into()
             }),
             Column::new("Working Directory", |icon| {
-                icon.working_directory().unwrap_or_default().into()
+                icon.working_directory().unwrap_or_default().as_str().into()
             }),
-            Column::new("File", |icon| icon.file().unwrap_or_default().into()),
+            Column::new("File", |icon| {
+                icon.file().unwrap_or_default().as_str().into()
+            }),
             Column::new("Comment", |icon| icon.comment().unwrap_or_default().into()),
             Column::new("App user model ID", |icon| {
                 icon.app_user_model_id().unwrap_or_default().into()

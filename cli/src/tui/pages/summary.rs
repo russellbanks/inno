@@ -59,7 +59,10 @@ fn fields(header: &Header, version: InnoVersion) -> Vec<Field<'_>> {
     fields.optional("Support phone", header.app_support_phone());
     fields.optional("Support URL", header.app_support_url());
     fields.optional("Updates URL", header.app_updates_url());
-    fields.optional("Default directory", header.default_dir_name());
+    fields.optional(
+        "Default directory",
+        header.default_dir_name().map(|path| path.as_str()),
+    );
     fields.optional("Default group name", header.default_group_name());
     fields.optional("Uninstall icon", header.uninstall_icon_name());
     fields.optional("Mutex", header.app_mutex());

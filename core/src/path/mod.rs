@@ -21,7 +21,9 @@ pub use resolve::{ByName, FromFn, ResolveConstant, from_fn};
 /// An Inno Setup path template, such as `{app}\bin\{code:Arch}\foo.dll`.
 ///
 /// This borrows the text it was read from and parses it only when asked.
-/// Its [`Display`](fmt::Display) implementation writes that text unchanged.
+/// Its [`Display`](fmt::Display) implementation writes that text unchanged,
+/// and its [`Debug`](fmt::Debug) implementation writes it as a quoted string,
+/// as [`Path`](std::path::Path)'s does.
 ///
 /// # Examples
 ///
@@ -36,7 +38,7 @@ pub use resolve::{ByName, FromFn, ResolveConstant, from_fn};
 /// assert_eq!(path.to_string(), r"{app}\bin\foo.dll");
 /// # Ok::<(), inno::path::PathError>(())
 /// ```
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Default, Eq, PartialEq, Hash)]
 pub struct InnoPath<'a> {
     raw: &'a str,
 }
@@ -117,6 +119,12 @@ impl<'a> InnoPath<'a> {
         R: ResolveConstant,
     {
         relative::build(*self, &resolver)
+    }
+}
+
+impl fmt::Debug for InnoPath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.raw, f)
     }
 }
 
@@ -305,6 +313,13 @@ mod tests {
         assert_eq!(constant.name(), name);
         assert_eq!(constant.argument(), argument);
         assert_eq!(constant.to_string(), format!("{{{raw}}}"));
+    }
+
+    #[test]
+    fn debug_is_quoted_text() {
+        let path = InnoPath::new(r"{app}\foo.dll");
+        assert_eq!(format!("{path:?}"), r#""{app}\\foo.dll""#);
+        assert_eq!(format!("{:?}", Some(path)), r#"Some("{app}\\foo.dll")"#);
     }
 
     #[test]

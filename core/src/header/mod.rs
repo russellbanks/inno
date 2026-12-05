@@ -36,6 +36,7 @@ use crate::{
     entry::Checksum,
     error::{InnoError, InnoResult},
     header::wizard::LightControlStyling,
+    path::InnoPath,
     slice::SlicesPerDisk,
     string::PascalString,
 };
@@ -669,11 +670,14 @@ impl Header {
         self.app_version.as_ref().map(PascalString::as_str)
     }
 
-    /// Returns the default directory name for the application.
+    /// Returns the default directory the application is installed to, such as
+    /// `{autopf}\My Program`.
     #[doc(alias = "DefaultDirName")]
     #[must_use]
-    pub fn default_dir_name(&self) -> Option<&str> {
-        self.default_dir_name.as_ref().map(PascalString::as_str)
+    pub fn default_dir_name(&self) -> Option<InnoPath<'_>> {
+        self.default_dir_name
+            .as_ref()
+            .map(|name| InnoPath::new(name.as_str()))
     }
 
     /// Returns the default group name for the application.
@@ -697,11 +701,14 @@ impl Header {
         self.base_filename.as_ref().map(PascalString::as_str)
     }
 
-    /// Returns the uninstallation files directory for the application.
+    /// Returns the directory the uninstaller's files are stored in, such as
+    /// `{app}`.
     #[doc(alias = "UninstallFilesDir")]
     #[must_use]
-    pub fn uninstall_files_dir(&self) -> Option<&str> {
-        self.uninstall_files_dir.as_ref().map(PascalString::as_str)
+    pub fn uninstall_files_dir(&self) -> Option<InnoPath<'_>> {
+        self.uninstall_files_dir
+            .as_ref()
+            .map(|dir| InnoPath::new(dir.as_str()))
     }
 
     /// Returns the uninstaller name for the application.

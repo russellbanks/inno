@@ -9,7 +9,9 @@ pub fn table(files: &[File]) -> EntryTable<'_, File> {
         "Files",
         files,
         vec![
-            Column::new("Source", |file| file.source().unwrap_or_default().into()),
+            Column::new("Source", |file| {
+                file.source().unwrap_or_default().as_str().into()
+            }),
             Column::new("Destination", |file: &File| {
                 file.destination().unwrap_or_default().as_str().into()
             })

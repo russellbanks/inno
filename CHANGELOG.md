@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `File::source`, `Directory::name`, `Icon::name`, `Icon::filename`, `Icon::working_directory`,
   `Icon::file`, `Ini::file_path`, `DeleteEntry::name`, `RunEntry::name`,
   `RunEntry::working_directory`, `Header::default_dir_name` and `Header::uninstall_files_dir`.
-  ([#223])
+  ([#223], [#242])
 - **Breaking:** `Compression` now defaults to `Stored`. Headers from 4.1.5 to 4.2.5 with an
   unrecognised compression byte now fail with `InvalidData`, as 4.2.6 and later already did.
   ([#226])
@@ -56,3 +56,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#226]: https://github.com/russellbanks/inno/pull/226
 [#227]: https://github.com/russellbanks/inno/pull/227
 [#240]: https://github.com/russellbanks/inno/pull/240
+[#242]: https://github.com/russellbanks/inno/pull/242

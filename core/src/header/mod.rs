@@ -361,19 +361,8 @@ impl Header {
         }
         if version >= (4, 2, 6) {
             header.compression = Compression::try_read_from_io(&mut reader)?;
-        } else if version == (4, 2, 5) {
-            header.compression = match reader.read_u8()? {
-                0 => Compression::Stored,
-                1 => Compression::BZip2,
-                2 => Compression::LZMA1,
-                value => return Err(unknown_compression(value).into()),
-            };
         } else if version >= (4, 1, 5) {
-            header.compression = match reader.read_u8()? {
-                0 => Compression::Zlib,
-                1 => Compression::BZip2,
-                value => return Err(unknown_compression(value).into()),
-            };
+            header.compression = legacy_compression(reader.read_u8()?, version)?;
         }
         if ((5, 1)..(6, 3)).contains(&version) {
             header.architectures_allowed =
@@ -1339,6 +1328,20 @@ impl Header {
     }
 }
 
+/// Decodes the compression byte of a 4.1.5 to 4.2.5 header, before 4.2.6 gave
+/// [`Compression`] its current order. 4.2.5 stores `Stored` where earlier
+/// versions store `Zlib`, matching innoextract's `stored_compression_method_0`
+/// and `stored_compression_method_1`.
+fn legacy_compression(value: u8, version: InnoVersion) -> io::Result<Compression> {
+    match value {
+        0 if version == (4, 2, 5) => Ok(Compression::Stored),
+        0 => Ok(Compression::Zlib),
+        1 => Ok(Compression::BZip2),
+        2 => Ok(Compression::LZMA1),
+        value => Err(unknown_compression(value)),
+    }
+}
+
 /// The error for a stored compression method that this version of Inno Setup
 /// does not define, as [`Compression::try_read_from_io`] returns for later ones.
 fn unknown_compression(value: u8) -> io::Error {
@@ -1490,8 +1493,33 @@ impl fmt::Debug for Header {
 
 #[cfg(test)]
 mod tests {
-    use super::Header;
+    use rstest::rstest;
+
+    use super::{Compression, Header, InnoVersion, legacy_compression};
     use crate::string::PascalString;
+
+    #[rstest]
+    #[case(InnoVersion::new(4, 1, 5, 0), 0, Compression::Zlib)]
+    #[case(InnoVersion::new(4, 1, 5, 0), 1, Compression::BZip2)]
+    #[case(InnoVersion::new(4, 1, 5, 0), 2, Compression::LZMA1)]
+    #[case(InnoVersion::new(4, 2, 4, 0), 2, Compression::LZMA1)]
+    #[case(InnoVersion::new(4, 2, 5, 0), 0, Compression::Stored)]
+    #[case(InnoVersion::new(4, 2, 5, 0), 1, Compression::BZip2)]
+    #[case(InnoVersion::new(4, 2, 5, 0), 2, Compression::LZMA1)]
+    fn legacy_compression_methods(
+        #[case] version: InnoVersion,
+        #[case] value: u8,
+        #[case] expected: Compression,
+    ) {
+        assert_eq!(legacy_compression(value, version).unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case(InnoVersion::new(4, 2, 4, 0))]
+    #[case(InnoVersion::new(4, 2, 5, 0))]
+    fn legacy_compression_rejects_unknown(#[case] version: InnoVersion) {
+        assert!(legacy_compression(3, version).is_err());
+    }
 
     #[test]
     fn product_code() {

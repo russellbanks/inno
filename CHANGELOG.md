@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(major, minor)` tuples instead, for example `version >= (6, 5)`. The `f32` impls decoded the
   minor version lossily and supported only single-digit minors. ([#227])
 
+### Fixed
+
+- Headers from 4.1.5 to 4.2.4 that use LZMA compression are now read as `Compression::LZMA1`.
+  Previously, these were read as `Compression::Unknown`.
+
 ### Security
 
 - A corrupt or malicious installer can no longer abort the process by declaring a string or wizard

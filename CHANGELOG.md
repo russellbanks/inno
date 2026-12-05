@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Headers from 4.1.5 to 4.2.4 that use LZMA compression are now read as `Compression::LZMA1`.
-  Previously, these were read as `Compression::Unknown`.
+  Previously, these were read as `Compression::Unknown`. ([#240])
 
 ### Security
 
@@ -53,3 +53,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#223]: https://github.com/russellbanks/inno/pull/223
 [#226]: https://github.com/russellbanks/inno/pull/226
 [#227]: https://github.com/russellbanks/inno/pull/227
+[#240]: https://github.com/russellbanks/inno/pull/240

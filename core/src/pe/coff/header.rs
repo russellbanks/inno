@@ -16,7 +16,7 @@ use super::CoffCharacteristics;
 ///
 /// [`Signature`]: crate::pe::Signature
 /// [`OptionalHeader`]: crate::pe::OptionalHeader
-/// [`IMAGE_NT_HEADERS`]: https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-image_nt_headers32
+/// [`IMAGE_NT_HEADERS`]: https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-image_nt_headers32
 /// [`Rich header`]: https://0xrick.github.io/win-internals/pe3/#rich-header
 #[doc(alias("IMAGE_FILE_HEADER"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, FromBytes, KnownLayout, Immutable)]

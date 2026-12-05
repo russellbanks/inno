@@ -712,14 +712,14 @@ impl Header {
     }
 
     /// Returns the uninstaller name for the application.
-    #[doc(alias = "UninstallName")]
+    #[doc(alias = "UninstallDisplayName")]
     #[must_use]
     pub fn uninstall_name(&self) -> Option<&str> {
         self.uninstall_name.as_ref().map(PascalString::as_str)
     }
 
     /// Returns the uninstaller icon for the application.
-    #[doc(alias = "UninstallIcon")]
+    #[doc(alias = "UninstallDisplayIcon")]
     #[must_use]
     pub fn uninstall_icon(&self) -> Option<&str> {
         self.uninstall_icon.as_ref().map(PascalString::as_str)

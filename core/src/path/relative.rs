@@ -174,7 +174,16 @@ fn is_drive(name: &str) -> bool {
 /// Returns `true` if `name` refers to a device on Windows, such as `CON`,
 /// `nul.txt`, or `COM1`, whatever its extension.
 fn is_reserved_name(name: &str) -> bool {
-    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    /// Windows device names, rejected with or without an extension.
+    ///
+    /// CON, PRN, AUX and NUL are listed in [Naming Files, Paths, and Namespaces],
+    /// along with COM1-COM9 and LPT1-LPT9, which are checked separately below.
+    /// CONIN$ and CONOUT$ are the console input and output buffers that
+    /// [`CreateFile`] opens by name.
+    ///
+    /// [Naming Files, Paths, and Namespaces]: https://learn.microsoft.com/windows/win32/fileio/naming-a-file#naming-conventions
+    /// [`CreateFile`]: https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew#consoles
+    const RESERVED: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 
     let stem = name
         .split_once('.')
@@ -237,7 +246,10 @@ mod tests {
     #[case::trailing_separator(r"{app}\bin\", "app/bin")]
     #[case::trailing_dots_and_spaces(r"{app}\foo. .\bar.txt. ", "app/foo/bar.txt")]
     #[case::dots_in_name(r"{app}\file..name.txt", "app/file..name.txt")]
-    #[case::reserved_lookalikes(r"{app}\CONSOLE\COM10\LPT\nul_", "app/CONSOLE/COM10/LPT/nul_")]
+    #[case::reserved_lookalikes(
+        r"{app}\CONSOLE\CONIN\COM10\COM0\LPT\nul_",
+        "app/CONSOLE/CONIN/COM10/COM0/LPT/nul_"
+    )]
     #[case::empty_constant(r"{}\foo.dll", "foo.dll")]
     #[case::non_ascii(r"{app}\café\日本.txt", "app/café/日本.txt")]
     fn keeps_paths_inside_root(#[case] raw: &str, #[case] expected: &str) {
@@ -268,6 +280,8 @@ mod tests {
     #[case::reserved_with_extension(r"{app}\nul.txt", PathError::InvalidName("nul.txt".into()))]
     #[case::reserved_port(r"{app}\com1.log", PathError::InvalidName("com1.log".into()))]
     #[case::reserved_superscript(r"{app}\LPT¹", PathError::InvalidName("LPT¹".into()))]
+    #[case::reserved_console_input(r"{app}\conin$", PathError::InvalidName("conin$".into()))]
+    #[case::reserved_console_output(r"{app}\CONOUT$.txt", PathError::InvalidName("CONOUT$.txt".into()))]
     #[case::reserved_constant(r"{aux}\x", PathError::InvalidName("aux".into()))]
     fn rejects_unsafe_paths(#[case] raw: &str, #[case] expected: PathError) {
         assert_eq!(relative(raw), Err(expected));

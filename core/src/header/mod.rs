@@ -1217,7 +1217,7 @@ impl Header {
     }
 
     /// Returns the install verbosity.
-    #[doc(alias = "UninstallLogMode")]
+    #[doc(alias = "InstallMode")]
     #[must_use]
     #[inline]
     pub const fn install_verbosity(&self) -> InstallVerbosity {
@@ -1383,8 +1383,8 @@ impl fmt::Debug for Header {
             .field("UninstallIconName", &self.uninstall_icon_name())
             .field("BaseFileName", &self.base_filename())
             .field("UninstallFilesDir", &self.uninstall_files_dir())
-            .field("UninstallName", &self.uninstall_name())
-            .field("UninstallIcon", &self.uninstall_icon())
+            .field("UninstallDisplayName", &self.uninstall_name())
+            .field("UninstallDisplayIcon", &self.uninstall_icon())
             .field("AppMutex", &self.app_mutex())
             .field("DefaultUserInfoName", &self.default_user_name())
             .field("DefaultUserInfoOrg", &self.default_user_organization())
@@ -1468,7 +1468,7 @@ impl fmt::Debug for Header {
             // Skip password salt
             .field("ExtraDiskSpaceRequired", &self.extra_disk_space_required())
             .field("SlicesPerDisk", &self.slices_per_disk())
-            .field("InstallVerbosity", &self.install_verbosity())
+            .field("InstallMode", &self.install_verbosity())
             .field("UninstallLogMode", &self.uninstall_log_mode())
             .field("UninstallStyle", &self.uninstall_style())
             .field("DirExistsWarning", &self.directory_exists_warning())

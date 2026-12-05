@@ -5,7 +5,7 @@ use super::WindowsFields;
 
 /// Windows specific fields for 32-bit binary (`PE32`). They're also known as "NT additional fields".
 ///
-/// In `winnt.h`, this is a subset of [`IMAGE_OPTIONAL_HEADER32`](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-image_optional_header32).
+/// In `winnt.h`, this is a subset of [`IMAGE_OPTIONAL_HEADER32`](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-image_optional_header32).
 ///
 /// * For 64-bit version, see [`WindowsFields64`].
 /// * For unified version, see [`WindowsFields`].

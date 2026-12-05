@@ -127,11 +127,12 @@ impl RunEntry {
         self.parameters.as_deref()
     }
 
-    /// Returns the working directory of the run entry as a string slice.
+    /// Returns the directory the program runs in, such as `{app}`.
+    #[doc(alias = "WorkingDir")]
     #[must_use]
     #[inline]
-    pub fn working_directory(&self) -> Option<&str> {
-        self.working_directory.as_deref()
+    pub fn working_directory(&self) -> Option<InnoPath<'_>> {
+        self.working_directory.as_deref().map(InnoPath::new)
     }
 
     /// Returns the `RunOnceId` of the run entry as a string slice.

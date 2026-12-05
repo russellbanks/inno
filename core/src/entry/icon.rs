@@ -113,18 +113,21 @@ impl Icon {
         self.parameters.as_deref()
     }
 
-    /// Returns the working directory of the icon as a string slice.
+    /// Returns the directory the shortcut starts in, such as `{app}`.
+    #[doc(alias = "WorkingDir")]
     #[must_use]
     #[inline]
-    pub fn working_directory(&self) -> Option<&str> {
-        self.working_directory.as_deref()
+    pub fn working_directory(&self) -> Option<InnoPath<'_>> {
+        self.working_directory.as_deref().map(InnoPath::new)
     }
 
-    /// Returns the file of the icon as a string slice.
+    /// Returns the path of the file the shortcut's icon is loaded from, such as
+    /// `{app}\MyApp.ico`.
+    #[doc(alias = "IconFilename")]
     #[must_use]
     #[inline]
-    pub fn file(&self) -> Option<&str> {
-        self.file.as_deref()
+    pub fn file(&self) -> Option<InnoPath<'_>> {
+        self.file.as_deref().map(InnoPath::new)
     }
 
     /// Returns the comment of the icon as a string slice.

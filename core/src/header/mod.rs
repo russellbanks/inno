@@ -36,6 +36,7 @@ use crate::{
     entry::Checksum,
     error::{InnoError, InnoResult},
     header::wizard::LightControlStyling,
+    path::InnoPath,
     slice::SlicesPerDisk,
     string::PascalString,
 };
@@ -669,11 +670,14 @@ impl Header {
         self.app_version.as_ref().map(PascalString::as_str)
     }
 
-    /// Returns the default directory name for the application.
+    /// Returns the default directory the application is installed to, such as
+    /// `{autopf}\My Program`.
     #[doc(alias = "DefaultDirName")]
     #[must_use]
-    pub fn default_dir_name(&self) -> Option<&str> {
-        self.default_dir_name.as_ref().map(PascalString::as_str)
+    pub fn default_dir_name(&self) -> Option<InnoPath<'_>> {
+        self.default_dir_name
+            .as_ref()
+            .map(|name| InnoPath::new(name.as_str()))
     }
 
     /// Returns the default group name for the application.
@@ -697,22 +701,25 @@ impl Header {
         self.base_filename.as_ref().map(PascalString::as_str)
     }
 
-    /// Returns the uninstallation files directory for the application.
+    /// Returns the directory the uninstaller's files are stored in, such as
+    /// `{app}`.
     #[doc(alias = "UninstallFilesDir")]
     #[must_use]
-    pub fn uninstall_files_dir(&self) -> Option<&str> {
-        self.uninstall_files_dir.as_ref().map(PascalString::as_str)
+    pub fn uninstall_files_dir(&self) -> Option<InnoPath<'_>> {
+        self.uninstall_files_dir
+            .as_ref()
+            .map(|dir| InnoPath::new(dir.as_str()))
     }
 
     /// Returns the uninstaller name for the application.
-    #[doc(alias = "UninstallName")]
+    #[doc(alias = "UninstallDisplayName")]
     #[must_use]
     pub fn uninstall_name(&self) -> Option<&str> {
         self.uninstall_name.as_ref().map(PascalString::as_str)
     }
 
     /// Returns the uninstaller icon for the application.
-    #[doc(alias = "UninstallIcon")]
+    #[doc(alias = "UninstallDisplayIcon")]
     #[must_use]
     pub fn uninstall_icon(&self) -> Option<&str> {
         self.uninstall_icon.as_ref().map(PascalString::as_str)
@@ -1210,7 +1217,7 @@ impl Header {
     }
 
     /// Returns the install verbosity.
-    #[doc(alias = "UninstallLogMode")]
+    #[doc(alias = "InstallMode")]
     #[must_use]
     #[inline]
     pub const fn install_verbosity(&self) -> InstallVerbosity {
@@ -1376,8 +1383,8 @@ impl fmt::Debug for Header {
             .field("UninstallIconName", &self.uninstall_icon_name())
             .field("BaseFileName", &self.base_filename())
             .field("UninstallFilesDir", &self.uninstall_files_dir())
-            .field("UninstallName", &self.uninstall_name())
-            .field("UninstallIcon", &self.uninstall_icon())
+            .field("UninstallDisplayName", &self.uninstall_name())
+            .field("UninstallDisplayIcon", &self.uninstall_icon())
             .field("AppMutex", &self.app_mutex())
             .field("DefaultUserInfoName", &self.default_user_name())
             .field("DefaultUserInfoOrg", &self.default_user_organization())
@@ -1424,22 +1431,23 @@ impl fmt::Debug for Header {
             .field("NumComponentEntries", &self.component_count())
             .field("NumTaskEntries", &self.task_count())
             .field("NumDirEntries", &self.directory_count())
+            .field("NumISSigKeyEntries", &self.is_sig_keys_count())
             .field("NumFileEntries", &self.file_count())
             .field("NumFileLocationEntries", &self.file_location_entry_count())
             .field("NumIconEntries", &self.icon_count())
             .field("NumIniEntries", &self.ini_entry_count())
             .field("NumRegistryEntries", &self.registry_entry_count())
             .field(
+                "NumInstallDeleteEntries",
+                &self.install_delete_entry_count(),
+            )
+            .field(
                 "NumUninstallDeleteEntries",
                 &self.uninstall_delete_entry_count(),
             )
-            .field(
-                "NumUninstallRunEntries",
-                &self.uninstall_delete_entry_count(),
-            )
+            .field("NumRunEntries", &self.run_entry_count())
+            .field("NumUninstallRunEntries", &self.uninstall_run_entry_count())
             .field("CompiledCodeVersion", &self.compiled_code_version())
-            .field("RunEntryCount", &self.run_entry_count())
-            .field("UninstallRunEntryCount", &self.uninstall_run_entry_count())
             .field("BackColor", &self.background_color())
             .field("BackColor2", &self.background_color2())
             .field("WizardImageBackColor", &self.image_background_color())
@@ -1461,7 +1469,7 @@ impl fmt::Debug for Header {
             // Skip password salt
             .field("ExtraDiskSpaceRequired", &self.extra_disk_space_required())
             .field("SlicesPerDisk", &self.slices_per_disk())
-            .field("InstallVerbosity", &self.install_verbosity())
+            .field("InstallMode", &self.install_verbosity())
             .field("UninstallLogMode", &self.uninstall_log_mode())
             .field("UninstallStyle", &self.uninstall_style())
             .field("DirExistsWarning", &self.directory_exists_warning())

@@ -33,7 +33,7 @@ CI (`.github/workflows/ci.yml`) also runs:
 - `cargo hack --workspace msrv verify`, `cargo minimal-versions check --workspace`, and `cargo-machete`, which checks for unused dependencies.
 - `cargo publish --package inno --dry-run`
 
-Pushing a `v*` tag publishes `inno` to crates.io (`release.yml`).
+Pushing a `v*` tag publishes `inno` to crates.io, then creates a GitHub release from that version's `CHANGELOG.md` section (`release.yml`).
 
 ### Integration tests
 Everything in `core/tests/` is `#[ignore]`d because these tests download official Inno Setup installers at runtime (`tests/common/mod.rs::download_inno_version`, which builds GitHub or jrsoftware.org URLs from a semver string). `inno_versions.rs` is an `rstest` matrix over every supported release. Add each new Inno Setup release to that list. Test files that need `extract` start with `#![cfg(feature = "extract")]` so the feature powerset still compiles.

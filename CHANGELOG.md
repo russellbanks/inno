@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#249])
 - `Header::password_hash` and `Header::password_salt`, which installers before 6.4 check a password
   against. ([#249])
+- `innex --password`, for installers that encrypt their setup data or files. ([#249])
 
 ### Changed
 
@@ -75,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the same place twice, and for a `.bin` slice that is missing or cut short. The error names the
   slice. ([#253], [#254])
 - A checksum mismatch in the 6.5 encryption header was reported as Adler-32 rather than CRC-32.
+  ([#249])
+- innex now finds the `.bin` slices beside an installer that keeps its data outside the executable.
   ([#249])
 - docs.rs now shows the APIs behind the `extract`, `chrono` and `jiff` features, each marked with
   the feature it needs. It used to build without features and leave them out. ([#260])

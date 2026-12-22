@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#226])
 - `Wizard::seven_zip_dll`, the 7-Zip library that installers from Inno Setup 6.5 bundle when the
   script sets `ArchiveExtraction`. ([#251])
+- A `decrypt` feature for password-protected installers. `Inno::with_password`,
+  `Inno::open_with_password` and `Inno::set_password` take the password, and check it whenever the
+  installer records a way to, failing with `InnoError::IncorrectPassword` if it is wrong. With
+  `extract`, encrypted files are decrypted as they are read: ARC4 with an MD5 or SHA-1 key from
+  Inno Setup 4.2.2 to 6.3, and XChaCha20 with a PBKDF2-SHA256 key from 6.4. Installers from 6.5
+  built with `Encryption=full` encrypt their setup data too, and can be read only with the password.
+  ([#249])
+- `Header::password_hash` and `Header::password_salt`, which installers before 6.4 check a password
+  against. ([#249])
 
 ### Changed
 
@@ -31,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `Compression` now defaults to `Stored`. Headers from 4.1.5 to 4.2.5 with an
   unrecognised compression byte now fail with `InvalidData`, as 4.2.6 and later already did.
   ([#226])
+- **Breaking:** `InnoError` has new variants: `PasswordRequired`, returned by `Inno::new` for an
+  installer that encrypts its setup data, and, with `decrypt`, `IncorrectPassword`.
+  `InnoError::Encrypted` now means that an encrypted file was read without a password, or without
+  the `decrypt` feature. ([#249])
 
 ### Removed
 
@@ -57,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chunk failed to open (for an encrypted file, a missing `.bin` slice or a bad chunk magic), the
   next file panicked. After a read failed part way through a solid chunk, the files after it in
   that chunk were reported as damaged; the chunk is now opened again for them. ([#253])
+- A checksum mismatch in the 6.5 encryption header was reported as Adler-32 rather than CRC-32.
+  ([#249])
 
 ### Security
 
@@ -85,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#240]: https://github.com/russellbanks/inno/pull/240
 [#242]: https://github.com/russellbanks/inno/pull/242
 [#248]: https://github.com/russellbanks/inno/pull/248
+[#249]: https://github.com/russellbanks/inno/pull/249
 [#251]: https://github.com/russellbanks/inno/pull/251
 [#252]: https://github.com/russellbanks/inno/pull/252
 [#253]: https://github.com/russellbanks/inno/pull/253

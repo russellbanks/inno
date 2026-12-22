@@ -10,6 +10,7 @@ use zerocopy::{KnownLayout, TryFromBytes};
 
 use crate::{
     ReadBytesExt,
+    encryption::{Decrypt, DecryptionKey},
     error::{InnoError, InnoResult},
     header::Compression,
     lzma_stream_header::LzmaStreamHeader,
@@ -56,12 +57,16 @@ impl fmt::Display for ZlibID {
 /// a 4-byte magic (`zlb\x1a`) followed by raw compressed data (no CRC32-checked
 /// block layer).
 pub enum DataChunkReader<R: Read> {
-    Stored(Take<R>),
-    Zlib(ZlibDecoder<Take<R>>),
-    Bzip2(BzDecoder<Take<R>>),
-    Lzma1(Box<LzmaReader<Take<R>>>),
-    Lzma2(Box<Lzma2Reader<Take<R>>>),
+    Stored(ChunkBytes<R>),
+    Zlib(ZlibDecoder<ChunkBytes<R>>),
+    Bzip2(BzDecoder<ChunkBytes<R>>),
+    Lzma1(Box<LzmaReader<ChunkBytes<R>>>),
+    Lzma2(Box<Lzma2Reader<ChunkBytes<R>>>),
 }
+
+/// A chunk's stored bytes, decrypted if the chunk is encrypted, and limited to
+/// the chunk's size.
+pub type ChunkBytes<R> = Take<Decrypt<R>>;
 
 /// Read a 1-byte LZMA2 properties header and decode it into a raw dictionary
 /// size in bytes, following the xz LZMA2 filter property encoding.
@@ -94,19 +99,29 @@ impl<R: DataSource> DataChunkReader<R> {
     ///
     /// Positions the source at the chunk, which is `chunk.start_offset()`
     /// into the slice the chunk begins in, validates the chunk magic, and
-    /// sets up the appropriate decompression.
+    /// sets up the appropriate decryption and decompression.
     ///
     /// The source is taken from `source` only once the chunk has opened, so
     /// that after an error it is still there to open the next chunk with. The
     /// one exception is an LZMA1 stream that ends before its decoder can
     /// start, which takes the source with it and leaves `source` empty.
-    pub fn new(source: &mut Option<R>, chunk: &Chunk) -> InnoResult<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InnoError::Encrypted`] if the chunk is encrypted and there is
+    /// no `key`.
+    pub fn new(
+        source: &mut Option<R>,
+        chunk: &Chunk,
+        key: Option<&DecryptionKey>,
+    ) -> InnoResult<Self> {
         let reader = source.as_mut().ok_or_else(source_lost)?;
 
-        if chunk.is_encrypted() {
-            // We can't read encrypted chunks
-            return Err(InnoError::Encrypted);
-        }
+        let key = if chunk.is_encrypted() {
+            Some(key.ok_or(InnoError::Encrypted)?)
+        } else {
+            None
+        };
 
         // Seek to the chunk position in the data stream
         reader.seek_to(chunk.first_slice(), chunk.start_offset())?;
@@ -114,11 +129,15 @@ impl<R: DataSource> DataChunkReader<R> {
         // Read and validate the magic
         ZlibID::try_read_from_io(&mut *reader)?;
 
+        // Everything after the magic is encrypted, except an ARC4 chunk's salt,
+        // which this reads.
+        let cipher = key
+            .map(|key| key.chunk_cipher(chunk, &mut *reader))
+            .transpose()?;
+
         // Limit reads to the compressed chunk size
-        let mut chunk_reader = source
-            .take()
-            .unwrap_or_else(|| unreachable!())
-            .take(chunk.original_size());
+        let inner = source.take().unwrap_or_else(|| unreachable!());
+        let mut chunk_reader = Decrypt::new(inner, cipher).take(chunk.original_size());
 
         match chunk.compression() {
             Compression::Stored => Ok(Self::Stored(chunk_reader)),
@@ -128,7 +147,7 @@ impl<R: DataSource> DataChunkReader<R> {
                 let header = match chunk_reader.read_t::<LzmaStreamHeader>() {
                     Ok(header) => header,
                     Err(error) => {
-                        *source = Some(chunk_reader.into_inner());
+                        *source = Some(chunk_reader.into_inner().into_inner());
                         return Err(error.into());
                     }
                 };
@@ -148,7 +167,7 @@ impl<R: DataSource> DataChunkReader<R> {
                 let dict_size = match read_lzma2_dict_size(&mut chunk_reader) {
                     Ok(dict_size) => dict_size,
                     Err(error) => {
-                        *source = Some(chunk_reader.into_inner());
+                        *source = Some(chunk_reader.into_inner().into_inner());
                         return Err(error.into());
                     }
                 };
@@ -165,7 +184,7 @@ impl<R: DataSource> DataChunkReader<R> {
     ///
     /// It is inadvisable to directly read from the underlying reader.
     #[must_use]
-    pub fn get_ref(&self) -> &Take<R> {
+    pub fn get_ref(&self) -> &ChunkBytes<R> {
         match self {
             Self::Stored(reader) => reader,
             Self::Zlib(reader) => reader.get_ref(),
@@ -179,7 +198,7 @@ impl<R: DataSource> DataChunkReader<R> {
     ///
     /// It is inadvisable to directly read from the underlying reader.
     #[must_use]
-    pub fn get_mut(&mut self) -> &mut Take<R> {
+    pub fn get_mut(&mut self) -> &mut ChunkBytes<R> {
         match self {
             Self::Stored(reader) => reader,
             Self::Zlib(reader) => reader.get_mut(),
@@ -191,14 +210,15 @@ impl<R: DataSource> DataChunkReader<R> {
 
     /// Consumes this data chunk reader, returning the underlying reader.
     #[must_use]
-    pub fn into_inner(self) -> Take<R> {
-        match self {
+    pub fn into_inner(self) -> R {
+        let chunk_bytes = match self {
             Self::Stored(reader) => reader,
             Self::Zlib(reader) => reader.into_inner(),
             Self::Bzip2(reader) => reader.into_inner(),
             Self::Lzma1(reader) => reader.into_inner(),
             Self::Lzma2(reader) => reader.into_inner(),
-        }
+        };
+        chunk_bytes.into_inner().into_inner()
     }
 }
 
@@ -260,7 +280,8 @@ mod tests {
         let (data, chunk) = bzip2_chunk(&payload, &[]);
 
         let mut reader =
-            DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), &chunk).unwrap();
+            DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), &chunk, None)
+                .unwrap();
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
         assert!(
@@ -278,7 +299,8 @@ mod tests {
         let (data, chunk) = bzip2_chunk(&payload, b"zlb and whatever comes next");
 
         let mut reader =
-            DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), &chunk).unwrap();
+            DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), &chunk, None)
+                .unwrap();
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
         assert!(
@@ -287,5 +309,172 @@ mod tests {
             out.len(),
             payload.len()
         );
+    }
+
+    #[cfg(feature = "decrypt")]
+    mod encrypted {
+        use std::io::{Cursor, Read, Write};
+
+        use chacha20::{
+            XChaCha20,
+            cipher::{KeyIvInit, StreamCipher},
+        };
+        use flate2::{Compression as ZlibLevel, write::ZlibEncoder};
+        use sha1::{Digest, Sha1};
+        use zerocopy::FromBytes;
+        use zeroize::Zeroizing;
+
+        use super::{DataChunkReader, payload};
+        use crate::{
+            encryption::{Arc4, DecryptionKey, EncryptionNonce},
+            error::InnoError,
+            header::Compression,
+            read::{
+                Embedded,
+                chunk::{Chunk, Encryption},
+            },
+        };
+
+        const TRAILING: &[u8] = b"zlb\x1a and the next chunk";
+
+        fn read_chunk(data: Vec<u8>, chunk: &Chunk, key: Option<&DecryptionKey>) -> Vec<u8> {
+            let mut reader =
+                DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), chunk, key)
+                    .unwrap();
+            let mut out = Vec::new();
+            reader.read_to_end(&mut out).unwrap();
+            out
+        }
+
+        /// Encrypts `stored` as Inno Setup 5.3.9 to 6.3 do, and lays the chunk
+        /// out with its salt after the magic, uncounted in its size.
+        fn arc4_sha1_chunk(stored: &[u8], password: &[u8]) -> Vec<u8> {
+            let salt = *b"8bytesal";
+            let key = Sha1::new()
+                .chain_update(salt)
+                .chain_update(password)
+                .finalize();
+            let mut arc4 = Arc4::new(&key);
+            arc4.discard(1000);
+            let mut encrypted = stored.to_vec();
+            arc4.apply_keystream(&mut encrypted);
+
+            let mut data = b"zlb\x1a".to_vec();
+            data.extend_from_slice(&salt);
+            data.extend_from_slice(&encrypted);
+            data.extend_from_slice(TRAILING);
+            data
+        }
+
+        #[test]
+        fn a_stored_arc4_chunk_decrypts_to_its_payload() {
+            let payload = payload();
+            let password = "pässword"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            let data = arc4_sha1_chunk(&payload, &password);
+            let chunk = Chunk {
+                original_size: payload.len() as u64,
+                encryption: Encryption::Arc4Sha1,
+                ..Chunk::default()
+            };
+
+            let key = DecryptionKey::Arc4(Zeroizing::new(password));
+            let out = read_chunk(data, &chunk, Some(&key));
+            assert!(
+                out == payload,
+                "the decrypted chunk differs from the payload"
+            );
+        }
+
+        #[test]
+        fn an_arc4_chunk_is_decrypted_before_it_is_decompressed() {
+            let payload = payload();
+            let mut encoder = ZlibEncoder::new(Vec::new(), ZlibLevel::best());
+            encoder.write_all(&payload).unwrap();
+            let compressed = encoder.finish().unwrap();
+
+            let data = arc4_sha1_chunk(&compressed, b"password");
+            let chunk = Chunk {
+                original_size: compressed.len() as u64,
+                compression: Compression::Zlib,
+                encryption: Encryption::Arc4Sha1,
+                ..Chunk::default()
+            };
+
+            let key = DecryptionKey::Arc4(Zeroizing::new(b"password".to_vec()));
+            let out = read_chunk(data, &chunk, Some(&key));
+            assert!(
+                out == payload,
+                "the decrypted chunk differs from the payload"
+            );
+        }
+
+        #[test]
+        fn an_xchacha20_chunk_uses_a_nonce_made_from_its_offset_and_slice() {
+            let payload = payload();
+            let base_nonce_bytes: [u8; 24] = core::array::from_fn(|i| i as u8 * 7);
+            let base_nonce = EncryptionNonce::read_from_bytes(&base_nonce_bytes).unwrap();
+            let key = [0x42; 32];
+
+            // The chunk starts five bytes in, after another chunk's tail.
+            let start_offset = 5_u64;
+            let mut nonce = base_nonce_bytes;
+            for (byte, offset) in nonce[..8].iter_mut().zip(start_offset.to_le_bytes()) {
+                *byte ^= offset;
+            }
+            let mut encrypted = payload.clone();
+            XChaCha20::new(&key.into(), &nonce.into()).apply_keystream(&mut encrypted);
+
+            let mut data = b"tail!zlb\x1a".to_vec();
+            data.extend_from_slice(&encrypted);
+            data.extend_from_slice(TRAILING);
+
+            let chunk = Chunk {
+                start_offset,
+                original_size: payload.len() as u64,
+                encryption: Encryption::XChaCha20,
+                ..Chunk::default()
+            };
+            let key = DecryptionKey::XChaCha20 {
+                key: Zeroizing::new(key),
+                base_nonce,
+            };
+            let out = read_chunk(data, &chunk, Some(&key));
+            assert!(
+                out == payload,
+                "the decrypted chunk differs from the payload"
+            );
+        }
+
+        #[test]
+        fn an_encrypted_chunk_without_a_key_is_refused() {
+            let chunk = Chunk {
+                encryption: Encryption::XChaCha20,
+                ..Chunk::default()
+            };
+            let result = DataChunkReader::new(
+                &mut Some(Embedded::new(Cursor::new(b"zlb\x1a".to_vec()), 0)),
+                &chunk,
+                None,
+            );
+            assert!(matches!(result, Err(InnoError::Encrypted)));
+        }
+
+        #[test]
+        fn a_key_for_the_wrong_cipher_is_refused() {
+            let chunk = Chunk {
+                encryption: Encryption::XChaCha20,
+                ..Chunk::default()
+            };
+            let key = DecryptionKey::Arc4(Zeroizing::new(b"password".to_vec()));
+            let result = DataChunkReader::new(
+                &mut Some(Embedded::new(Cursor::new(b"zlb\x1a".to_vec()), 0)),
+                &chunk,
+                Some(&key),
+            );
+            assert!(result.is_err());
+        }
     }
 }

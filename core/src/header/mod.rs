@@ -103,6 +103,8 @@ pub struct Header {
     background_color2: Color,
     wizard: WizardSettings,
     encryption_header: Option<EncryptionHeader>,
+    password_hash: Option<Checksum>,
+    password_salt: Option<[u8; 8]>,
     extra_disk_space_required: u64,
     slices_per_disk: SlicesPerDisk,
     install_verbosity: InstallVerbosity,
@@ -269,19 +271,17 @@ impl Header {
         if ((6, 4)..(6, 5)).contains(&version) {
             header.encryption_header = Some(EncryptionHeader::read(&mut reader, version)?);
         } else if version < (6, 4) {
-            let _password_hash = if version >= (5, 3, 9) {
+            header.password_hash = Some(if version >= (5, 3, 9) {
                 Checksum::read_sha1(&mut reader)?
             } else if version >= (4, 2) {
                 Checksum::read_md5(&mut reader)?
             } else {
                 Checksum::read_crc32(&mut reader)?
-            };
+            });
             if version >= (4, 2, 2) {
-                let _password_salt = {
-                    let mut password_salt_buf = [0; 8];
-                    reader.read_exact(&mut password_salt_buf)?;
-                    password_salt_buf
-                };
+                let mut password_salt = [0; 8];
+                reader.read_exact(&mut password_salt)?;
+                header.password_salt = Some(password_salt);
             }
         }
 
@@ -1189,6 +1189,33 @@ impl Header {
     #[inline]
     pub const fn wizard_image_alpha_format(&self) -> ImageAlphaFormat {
         self.wizard.image_alpha_format()
+    }
+
+    /// Returns the hash a password is checked against, in installers before Inno Setup 6.4.
+    ///
+    /// From 4.2.2 this is the SHA-1 (MD5 before 5.3.9) of `PasswordCheckHash`, the
+    /// [`password_salt`] and the password. Earlier versions hash the password alone, with MD5
+    /// from 4.2.0 and CRC-32 before that. 6.4 and later check passwords with the
+    /// [`encryption_header`] instead.
+    ///
+    /// The hash is only meaningful if [`HeaderFlags::PASSWORD`] is set.
+    ///
+    /// [`password_salt`]: Self::password_salt
+    /// [`encryption_header`]: Self::encryption_header
+    #[doc(alias = "PasswordHash")]
+    #[must_use]
+    #[inline]
+    pub const fn password_hash(&self) -> Option<Checksum> {
+        self.password_hash
+    }
+
+    /// Returns the salt hashed with a password to check it, in installers from Inno Setup 4.2.2
+    /// to 6.3.
+    #[doc(alias = "PasswordSalt")]
+    #[must_use]
+    #[inline]
+    pub const fn password_salt(&self) -> Option<&[u8; 8]> {
+        self.password_salt.as_ref()
     }
 
     /// Returns the encryption header.

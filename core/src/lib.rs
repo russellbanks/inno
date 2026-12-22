@@ -50,6 +50,10 @@ The following are a list of [Cargo features][cargo-features] that can be enabled
 - **jiff**: Enables converting a file's created at time to a [`Timestamp`].
 - **extract**: Enables extracting file contents and verifying their checksums. File data stored
   uncompressed or compressed with zlib, BZip2, LZMA1 or LZMA2 can be decoded.
+- **decrypt**: Enables reading password-protected installers. With **extract**, encrypted file
+  data can be decrypted, whether ARC4 (Inno Setup 4.2.2 to 6.3) or XChaCha20 (6.4 and later).
+  Installers from 6.5 that encrypt their setup data as well need this even to be parsed. See
+  [Encrypted installers](#encrypted-installers).
 
 # What this crate provides
 
@@ -77,6 +81,29 @@ changes. In that case, you will get [`InnoError::UnsupportedVersion`].
   header metadata.
 - Decompression in pure Rust, with no C dependency or native toolchain required: `lzma-rust2` for
   LZMA, `flate2` for zlib, and, with **extract**, `bzip2` using its Rust port of libbzip2.
+
+# Encrypted installers
+
+An installer with a password can encrypt its files, and from Inno Setup 6.5 its setup data too.
+[`Inno::new`] reads one that encrypts only its files, but extracting them needs a password; one
+that encrypts its setup data fails with [`InnoError::PasswordRequired`]. With the **decrypt**
+feature, give the password when opening the installer:
+
+```no_run
+# #[cfg(feature = "decrypt")]
+# fn main() -> inno::InnoResult<()> {
+use inno::Inno;
+
+let inno = Inno::open_with_password("path/to/setup.exe", "password")?;
+# Ok(())
+# }
+# #[cfg(not(feature = "decrypt"))]
+# fn main() {}
+```
+
+A wrong password fails with `InnoError::IncorrectPassword` whenever the installer records a way to
+check it, which every installer that encrypts does. `Inno::set_password` gives a password to an
+installer that is already open.
 
 # Error handling
 
@@ -134,14 +161,14 @@ use std::{
     path::Path,
 };
 
-use encoding_rs::{UTF_16LE, WINDOWS_1252};
-use encryption::EncryptionHeader;
+use encoding_rs::{Encoding, UTF_16LE, WINDOWS_1252};
+use encryption::{DecryptionKey, EncryptionHeader, EncryptionUse};
 use entry::{
     Component, DeleteEntry, Directory, File, FileLocation, ISSigKey, Icon, Ini, Language, Message,
     MessageEntry, Permission, RegistryEntry, RunEntry, Task, Type,
 };
-use error::InnoError;
 pub use error::InnoResult;
+use error::{HeaderStream, InnoError};
 pub use header::Header;
 #[cfg(feature = "extract")]
 use iterator::{ExtractEntry, FilesIterator, FilteredFilesIterator};
@@ -188,21 +215,48 @@ pub struct InnoInner {
     uninstall_run_entries: Vec<RunEntry>,
     wizard: Wizard,
     file_locations: Vec<FileLocation>,
+    /// How the installer encodes text, which is how it encodes a password too.
+    codepage: &'static Encoding,
 }
 
 impl InnoInner {
+    /// Reads the setup data, decrypting it with `password` if it is encrypted.
+    ///
+    /// Returns the key made from the password too, if the setup data needed
+    /// one, since file data is then encrypted with that same key.
     fn read_stream<R: Read + Seek>(
         mut reader: R,
         setup_loader: SetupLoader,
         inno_version: InnoVersion,
-    ) -> InnoResult<Self> {
+        password: Option<&str>,
+    ) -> InnoResult<(Self, Option<DecryptionKey>)> {
         let encryption_header = if inno_version >= (6, 5) {
             Some(EncryptionHeader::read(&mut reader, inno_version)?)
         } else {
             None
         };
 
-        let mut reader = InnoStreamReader::new(&mut reader, inno_version)?;
+        // From 6.5, an installer can encrypt its setup data, which then cannot
+        // be read at all without the password.
+        let key = match encryption_header {
+            Some(encryption_header)
+                if encryption_header.encryption_use() == EncryptionUse::Full =>
+            {
+                let password = password.ok_or(InnoError::PasswordRequired)?;
+                Some(DecryptionKey::for_full_encryption(
+                    password,
+                    &encryption_header,
+                )?)
+            }
+            _ => None,
+        };
+        let header_cipher = |stream| key.as_ref().and_then(|key| key.header_cipher(stream));
+
+        let mut reader = InnoStreamReader::new(
+            &mut reader,
+            inno_version,
+            header_cipher(HeaderStream::Primary),
+        )?;
 
         let mut header = Header::read(&mut reader, inno_version)?;
 
@@ -296,7 +350,7 @@ impl InnoInner {
         reader.check_end_of_stream::<Primary>()?;
 
         // Reset the block reader for the secondary header stream
-        reader = reader.reset()?;
+        reader = reader.reset(header_cipher(HeaderStream::Secondary))?;
 
         let file_locations = (0..header.file_location_entry_count())
             .map(|_| FileLocation::read(&mut reader, &header, inno_version))
@@ -304,7 +358,7 @@ impl InnoInner {
 
         reader.check_end_of_stream::<Secondary>()?;
 
-        Ok(Self {
+        let inner = Self {
             setup_loader,
             version: inno_version,
             encryption_header,
@@ -327,7 +381,10 @@ impl InnoInner {
             uninstall_run_entries,
             wizard,
             file_locations,
-        })
+            codepage,
+        };
+
+        Ok((inner, key))
     }
 
     #[inline]
@@ -500,6 +557,8 @@ pub struct Inno<R: Read + Seek> {
     /// executable.
     slices: Option<slice::Slices>,
     pub inner: InnoInner,
+    /// Decrypts encrypted file data, once a password has been given.
+    key: Option<DecryptionKey>,
 }
 
 /// Where one [`Inno`] reads file data from: the executable itself, or the
@@ -549,10 +608,77 @@ impl Inno<io::BufReader<fs::File>> {
         let reader = io::BufReader::new(fs::File::open(path)?);
         Ok(Self::new(reader)?.located_at(path))
     }
+
+    /// Reads the password-protected installer at `path`, and finds the `.bin`
+    /// slices beside it if its data is not in the executable.
+    ///
+    /// [`with_password`] plus [`located_at`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be opened or is not an Inno Setup
+    /// installer, or [`InnoError::IncorrectPassword`] if the password is wrong.
+    ///
+    /// [`with_password`]: Self::with_password
+    /// [`located_at`]: Self::located_at
+    #[cfg(feature = "decrypt")]
+    pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> InnoResult<Self> {
+        let path = path.as_ref();
+        let reader = io::BufReader::new(fs::File::open(path)?);
+        Ok(Self::with_password(reader, password)?.located_at(path))
+    }
 }
 
 impl<R: Read + Seek> Inno<R> {
-    pub fn new(mut reader: R) -> InnoResult<Self> {
+    /// Reads an installer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `reader` is not an Inno Setup installer, or
+    /// [`InnoError::PasswordRequired`] if it encrypts its setup data, which
+    /// `with_password` can read.
+    pub fn new(reader: R) -> InnoResult<Self> {
+        Self::read(reader, None)
+    }
+
+    /// Reads a password-protected installer.
+    ///
+    /// The password decrypts the setup data, if the installer encrypts it, and
+    /// is kept to decrypt files as they are extracted. It is checked whenever
+    /// the installer records a way to check it.
+    ///
+    /// Inno Setup 6.4 and later derive the key with PBKDF2, at the iteration
+    /// count the installer sets, which can take a noticeable fraction of a
+    /// second.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `reader` is not an Inno Setup installer, or
+    /// [`InnoError::IncorrectPassword`] if the password is wrong.
+    #[cfg(feature = "decrypt")]
+    pub fn with_password(reader: R, password: &str) -> InnoResult<Self> {
+        Self::read(reader, Some(password))
+    }
+
+    /// Gives a password to an installer that has already been read, so that
+    /// its encrypted files can be extracted.
+    ///
+    /// Has no effect on an installer that has no password and encrypts
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InnoError::IncorrectPassword`] if the password is wrong. The
+    /// password the installer already had, if any, is kept.
+    #[cfg(feature = "decrypt")]
+    pub fn set_password(&mut self, password: &str) -> InnoResult<()> {
+        if let Some(key) = DecryptionKey::derive(password, &self.inner)? {
+            self.key = Some(key);
+        }
+        Ok(())
+    }
+
+    fn read(mut reader: R, password: Option<&str>) -> InnoResult<Self> {
         let setup_loader =
             SetupLoader::read_from(&mut reader).map_err(|_| InnoError::NotInnoFile)?;
 
@@ -568,13 +694,13 @@ impl<R: Read + Seek> Inno<R> {
         // Inno Setup sometimes didn't increment the version number between versions with breaking
         // changes. If the version is ambiguous, try reading using successive candidate versions
         // until one succeeds.
-        let inner = if let Some(mut versions_to_try) =
+        let (inner, key) = if let Some(mut versions_to_try) =
             inno_version.ambiguous_candidates().map(Vec::into_iter)
         {
             let position = reader.stream_position()?;
 
             loop {
-                match InnoInner::read_stream(&mut reader, setup_loader, inno_version) {
+                match InnoInner::read_stream(&mut reader, setup_loader, inno_version, password) {
                     Ok(inno) => break Ok(inno),
                     Err(err) => {
                         if let Some(next) = versions_to_try.next() {
@@ -587,13 +713,22 @@ impl<R: Read + Seek> Inno<R> {
                 }
             }
         } else {
-            InnoInner::read_stream(&mut reader, setup_loader, inno_version)
+            InnoInner::read_stream(&mut reader, setup_loader, inno_version, password)
         }?;
+
+        // Setup data that needed the password has already made the key, which
+        // decrypts files too. Otherwise, the password is only for files.
+        #[cfg(feature = "decrypt")]
+        let key = match (key, password) {
+            (None, Some(password)) => DecryptionKey::derive(password, &inner)?,
+            (key, _) => key,
+        };
 
         Ok(Self {
             reader,
             slices: None,
             inner,
+            key,
         })
     }
 

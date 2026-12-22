@@ -2,6 +2,7 @@ use std::io::{self, Read, Seek};
 
 use crate::{
     Source,
+    encryption::DecryptionKey,
     error::InnoResult,
     read::{
         chunk::Chunk,
@@ -11,7 +12,7 @@ use crate::{
 
 pub(super) enum FilesReader<'reader, R: Read + Seek> {
     Source(Option<Source<'reader, R>>),
-    Chunk(Option<DataChunkReader<Source<'reader, R>>>),
+    Chunk(Option<Box<DataChunkReader<Source<'reader, R>>>>),
 }
 
 impl<R: Read + Seek> FilesReader<'_, R> {
@@ -19,7 +20,7 @@ impl<R: Read + Seek> FilesReader<'_, R> {
         if let Self::Chunk(reader) = self
             && let Some(reader) = reader.take()
         {
-            let reader = reader.into_inner().into_inner();
+            let reader = reader.into_inner();
             *self = FilesReader::Source(Some(reader));
         }
 
@@ -28,18 +29,26 @@ impl<R: Read + Seek> FilesReader<'_, R> {
 
     /// Opens `chunk`. If that fails, the source stays here to open the next
     /// one with, as [`DataChunkReader::new`] describes.
-    pub(super) fn to_chunk_mut(&mut self, chunk: &Chunk) -> InnoResult<&mut Self> {
+    pub(super) fn to_chunk_mut(
+        &mut self,
+        chunk: &Chunk,
+        key: Option<&DecryptionKey>,
+    ) -> InnoResult<&mut Self> {
         if let Self::Source(source) = self {
-            let chunk_reader = DataChunkReader::new(source, chunk)?;
-            *self = FilesReader::Chunk(Some(chunk_reader));
+            let chunk_reader = DataChunkReader::new(source, chunk, key)?;
+            *self = FilesReader::Chunk(Some(Box::new(chunk_reader)));
         }
 
         Ok(self)
     }
 
-    pub(super) fn reinitialize(&mut self, chunk: &Chunk) -> InnoResult<&mut Self> {
+    pub(super) fn reinitialize(
+        &mut self,
+        chunk: &Chunk,
+        key: Option<&DecryptionKey>,
+    ) -> InnoResult<&mut Self> {
         self.to_source_mut();
-        self.to_chunk_mut(chunk)
+        self.to_chunk_mut(chunk, key)
     }
 }
 

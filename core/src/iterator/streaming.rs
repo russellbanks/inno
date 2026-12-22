@@ -10,6 +10,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 use crate::entry::checksum::Checksum;
 use crate::{
     Inno, Source,
+    encryption::DecryptionKey,
     entry::{
         CompressionFilter,
         checksum::{ChecksumHasher, ChecksumMismatchError},
@@ -43,6 +44,8 @@ pub(super) fn mismatch_to_io(error: ChecksumMismatchError) -> io::Error {
 /// exist at a time and [`Iterator`] cannot express it.
 pub struct StreamingFiles<'reader, R: Read + Seek> {
     reader: FilesReader<'reader, R>,
+    /// Decrypts encrypted chunks, if a password has been given.
+    key: Option<&'reader DecryptionKey>,
     /// In the order the installer records them, which is the order a caller
     /// correlating results with anything else derived from that list expects.
     entries: VecDeque<ExtractEntry>,
@@ -103,6 +106,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
 
         Self {
             reader: FilesReader::Source(Some(source)),
+            key: inno.key.as_ref(),
             entries,
             chunk: None,
             current_position: 0,
@@ -119,6 +123,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
     pub(super) fn over(reader: &'reader mut R) -> Self {
         Self {
             reader: FilesReader::Source(Some(Source::Embedded(Embedded::new(reader, 0)))),
+            key: None,
             entries: VecDeque::new(),
             chunk: None,
             current_position: 0,
@@ -167,7 +172,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         // backwards within a chunk on an installer Inno Setup built, so this is
         // one pass per chunk in practice rather than a rewind per entry.
         if self.chunk != Some(chunk) || target_offset < self.current_position {
-            if let Err(err) = self.reader.reinitialize(&chunk) {
+            if let Err(err) = self.reader.reinitialize(&chunk, self.key) {
                 self.chunk = None;
                 return Some(Err(err));
             }

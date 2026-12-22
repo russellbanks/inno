@@ -34,9 +34,9 @@ use crate::read::{DataSource, ReadBytesExt};
 const MAGIC: [&[u8; 8]; 2] = [b"idska16\x1a", b"idska32\x1a"];
 
 /// The first bytes of a slice file whose size follows as 64 bits, which Inno
-/// Setup writes from 7.
+/// Setup writes from 6.5.2.
 ///
-/// <https://github.com/jrsoftware/issrc/blob/is-7_1_1/Projects/Src/Shared.Struct.pas#L43>
+/// <https://github.com/jrsoftware/issrc/blob/is-6_5_2/Projects/Src/Shared.Struct.pas#L42>
 const MAGIC_64: &[u8; 8] = b"idskb32\x1a";
 
 /// What a slice file's own header takes up: the magic and the 32-bit size
@@ -372,7 +372,7 @@ mod tests {
         (directory, installer)
     }
 
-    /// Writes a slice file as Inno Setup 7 does, with a 64-bit size.
+    /// Writes a slice file as Inno Setup 6.5.2 and later do, with a 64-bit size.
     fn slice_64_on_disk(directory: &std::path::Path, content: &[u8], slice: u32) {
         let mut file =
             std::fs::File::create(directory.join(filename("setup_game", slice, per_disk(1))))
@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slice_from_inno_setup_7_has_a_64_bit_size() {
+    fn a_slice_from_inno_setup_6_5_2_has_a_64_bit_size() {
         let mut data = b"idskb32\x1a".to_vec();
         data.extend_from_slice(&502_336_u64.to_le_bytes());
         assert_eq!(

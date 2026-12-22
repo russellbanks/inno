@@ -44,9 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Headers from 4.1.5 to 4.2.4 that use LZMA compression are now read as `Compression::LZMA1`.
   Previously, these were read as `Compression::Unknown`. ([#240])
-- `.bin` slices written by Inno Setup 7, which begin `idskb32` and record a 64-bit size, are now
-  read. Previously, extracting from them failed with "does not begin like a slice of an installer".
-  ([#248])
+- `.bin` slices written by Inno Setup 6.5.2 and later, which begin `idskb32` and record a 64-bit
+  size, are now read. Previously, extracting from them failed with "does not begin like a slice of
+  an installer". ([#248])
 
 ### Security
 

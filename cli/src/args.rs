@@ -20,6 +20,10 @@ pub struct Args {
     /// Only extract files whose extracted path, such as `app/bin/foo.dll`, matches this regex
     #[arg(short, long, value_name = "REGEX", requires = "extract")]
     filter: Option<Regex>,
+
+    /// The installer's password, to read setup data or extract files that it encrypts
+    #[arg(short, long)]
+    password: Option<String>,
 }
 
 /// What innex was asked to do with the installer.
@@ -37,9 +41,9 @@ pub enum Command {
 }
 
 impl Args {
-    /// Returns the installer's path and what to do with it.
+    /// Returns the installer's path, its password if one was given, and what to do with it.
     #[must_use]
-    pub fn into_parts(self) -> (PathBuf, Command) {
+    pub fn into_parts(self) -> (PathBuf, Option<String>, Command) {
         let command = match (self.debug, self.extract) {
             (true, _) => Command::Dump,
             (false, Some(destination)) => Command::Extract {
@@ -48,7 +52,7 @@ impl Args {
             },
             (false, None) => Command::View,
         };
-        (self.path, command)
+        (self.path, self.password, command)
     }
 }
 
@@ -60,7 +64,7 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Command, ErrorKind> {
         Args::try_parse_from(["innex", "setup.exe"].iter().chain(args))
-            .map(|args| args.into_parts().1)
+            .map(|args| args.into_parts().2)
             .map_err(|error| error.kind())
     }
 
@@ -84,6 +88,19 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_password_goes_with_any_mode() {
+        for mode in [&[][..], &["--debug"], &["-e", "out"]] {
+            let args = Args::try_parse_from(
+                ["innex", "setup.exe", "--password", "secret"]
+                    .iter()
+                    .chain(mode),
+            )
+            .unwrap();
+            assert_eq!(args.into_parts().1.as_deref(), Some("secret"));
+        }
     }
 
     #[test]

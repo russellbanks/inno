@@ -4,18 +4,18 @@ mod args;
 mod extract;
 mod tui;
 
-use std::fs::File;
-
 use anstream::println;
 use args::{Args, Command};
 use clap::Parser;
 use inno::Inno;
 
 fn main() -> anyhow::Result<()> {
-    let (path, command) = Args::parse().into_parts();
+    let (path, password, command) = Args::parse().into_parts();
 
-    let mut file = File::open(&path)?;
-    let mut inno = Inno::new(&mut file)?;
+    let mut inno = match password {
+        Some(password) => Inno::open_with_password(&path, &password)?,
+        None => Inno::open(&path)?,
+    };
 
     match command {
         Command::View => tui::run(&inno)?,

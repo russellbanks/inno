@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#249])
 - `Header::password_hash` and `Header::password_salt`, which installers before 6.4 check a password
   against. ([#249])
+- `innex --password`, for installers that encrypt their setup data or files. ([#249])
 
 ### Changed
 
@@ -71,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next file panicked. After a read failed part way through a solid chunk, the files after it in
   that chunk were reported as damaged; the chunk is now opened again for them. ([#253])
 - A checksum mismatch in the 6.5 encryption header was reported as Adler-32 rather than CRC-32.
+  ([#249])
+- innex now finds the `.bin` slices beside an installer that keeps its data outside the executable.
   ([#249])
 
 ### Security

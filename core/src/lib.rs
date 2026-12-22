@@ -796,7 +796,7 @@ impl<R: Read + Seek> Inno<R> {
     #[cfg(feature = "extract")]
     pub fn filtered_files<P>(&mut self, predicate: P) -> FilteredFilesIterator<'_, R>
     where
-        P: FnMut(&ExtractEntry) -> bool,
+        P: FnMut(&ExtractEntry<'_>) -> bool,
     {
         FilteredFilesIterator::new(self, predicate)
     }
@@ -819,7 +819,7 @@ impl<R: Read + Seek> Inno<R> {
     #[cfg(feature = "extract")]
     pub fn streaming_files<P>(&mut self, predicate: P) -> StreamingFiles<'_, R>
     where
-        P: FnMut(&ExtractEntry) -> bool,
+        P: FnMut(&ExtractEntry<'_>) -> bool,
     {
         StreamingFiles::new(self, predicate)
     }

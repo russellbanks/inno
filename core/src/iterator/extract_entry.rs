@@ -1,19 +1,24 @@
 use crate::entry::{File, FileLocation};
 
 /// A file to extract, pairing the logical file entry with its location metadata.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExtractEntry {
+///
+/// Borrows both from the [`Inno`] it came from, so building one per entry
+/// copies nothing, and the entries a predicate rejects cost nothing to make.
+///
+/// [`Inno`]: crate::Inno
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtractEntry<'a> {
     index: usize,
-    file: File,
-    location: FileLocation,
+    file: &'a File,
+    location: &'a FileLocation,
 }
 
-impl ExtractEntry {
+impl<'a> ExtractEntry<'a> {
     /// Creates a new [`ExtractEntry`] from a [`File`] and a
     /// [`FileLocation`].
     #[must_use]
     #[inline]
-    pub(crate) const fn new(index: usize, file: File, location: FileLocation) -> Self {
+    pub(crate) const fn new(index: usize, file: &'a File, location: &'a FileLocation) -> Self {
         Self {
             index,
             file,
@@ -43,14 +48,14 @@ impl ExtractEntry {
     /// Returns the [`File`] reference.
     #[must_use]
     #[inline]
-    pub const fn file(&self) -> &File {
-        &self.file
+    pub const fn file(&self) -> &'a File {
+        self.file
     }
 
     /// Returns the [`FileLocation`] reference.
     #[must_use]
     #[inline]
-    pub const fn file_location(&self) -> &FileLocation {
-        &self.location
+    pub const fn file_location(&self) -> &'a FileLocation {
+        self.location
     }
 }

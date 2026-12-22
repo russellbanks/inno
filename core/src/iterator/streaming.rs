@@ -9,7 +9,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 #[cfg(test)]
 use crate::entry::checksum::Checksum;
 use crate::{
-    Inno, Source,
+    Inno, InnoInner, Source,
     entry::{
         CompressionFilter,
         checksum::{ChecksumHasher, ChecksumMismatchError},
@@ -45,7 +45,7 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
     reader: FilesReader<'reader, R>,
     /// In the order the installer records them, which is the order a caller
     /// correlating results with anything else derived from that list expects.
-    entries: VecDeque<ExtractEntry>,
+    entries: VecDeque<ExtractEntry<'reader>>,
     /// The chunk the reader is positioned in, so an entry in a different one
     /// re-points it rather than seeking inside the wrong chunk.
     chunk: Option<Chunk>,
@@ -60,8 +60,18 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
 impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
     pub(crate) fn new<P>(inno: &'reader mut Inno<R>, mut predicate: P) -> Self
     where
-        P: FnMut(&ExtractEntry) -> bool,
+        P: FnMut(&ExtractEntry<'_>) -> bool,
     {
+        // The reader is read from while the entries are only looked at, so the
+        // borrow splits: the entries can then point into the parsed lists for
+        // as long as the iterator lives, rather than each being a copy.
+        let Inno {
+            reader,
+            slices,
+            inner,
+        } = inno;
+        let inner: &'reader InnoInner = inner;
+
         // Entry order, and not sorted into chunks: it is the only order a
         // caller can predict, so it is what a caller pairing these against the
         // file entries can rely on. Inno Setup writes each file's data into a
@@ -71,28 +81,27 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         // location and a set keyed on order would drop the second.
         let mut entries = VecDeque::new();
 
-        for (index, file) in inno.file_entries().iter().enumerate() {
-            let Some(location) = inno.file_locations().get(file.location() as usize) else {
+        for (index, file) in inner.file_entries().iter().enumerate() {
+            let Some(location) = inner.file_locations().get(file.location() as usize) else {
                 continue;
             };
 
-            let extract_entry = ExtractEntry::new(index, file.clone(), *location);
+            let extract_entry = ExtractEntry::new(index, file, location);
 
             if predicate(&extract_entry) {
                 entries.push_back(extract_entry);
             }
         }
 
-        let data_offset = inno
-            .inner
+        let data_offset = inner
             .setup_loader
             .data_offset()
             .try_into()
             .unwrap_or_else(|_| unreachable!());
 
-        let source = match inno.slices.as_mut() {
+        let source = match slices.as_mut() {
             Some(slices) => Source::Slices(slices),
-            None => Source::Embedded(Embedded::new(&mut inno.reader, data_offset)),
+            None => Source::Embedded(Embedded::new(reader, data_offset)),
         };
 
         Self {
@@ -139,7 +148,9 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
     /// The reader borrows this iterator, so the previous one must be dropped
     /// first. Whatever it left unread is skipped here.
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<InnoResult<(ExtractEntry, FileReader<'_, 'reader, R>)>> {
+    pub fn next(
+        &mut self,
+    ) -> Option<InnoResult<(ExtractEntry<'reader>, FileReader<'_, 'reader, R>)>> {
         let entry = self.entries.pop_front()?;
 
         let file = entry.file_location().file();

@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `ExtractEntry` now borrows its `File` and `FileLocation` from the `Inno` it came
+  from, so it is `ExtractEntry<'a>` and is `Copy`. `files`, `filtered_files` and `streaming_files`
+  no longer clone every file entry, including those the predicate rejects. `ExtractEntry::file`
+  and `ExtractEntry::file_location` return references that live as long as that borrow. An entry
+  can no longer outlive the iterator's borrow of the `Inno`; to keep one past it, store its
+  `index()` or clone `file()`.
 - **Breaking:** These getters now return `InnoPath` instead of `&str`: `File::destination`,
   `File::source`, `Directory::name`, `Icon::name`, `Icon::filename`, `Icon::working_directory`,
   `Icon::file`, `Ini::file_path`, `DeleteEntry::name`, `RunEntry::name`,

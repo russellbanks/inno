@@ -32,7 +32,7 @@ pub struct FilteredFilesIterator<'reader, R: Read + Seek> {
 impl<'reader, R: Read + Seek> FilteredFilesIterator<'reader, R> {
     pub fn new<P>(inno: &'reader mut Inno<R>, predicate: P) -> Self
     where
-        P: FnMut(&ExtractEntry) -> bool,
+        P: FnMut(&ExtractEntry<'_>) -> bool,
     {
         Self {
             files: StreamingFiles::new(inno, predicate),
@@ -40,8 +40,8 @@ impl<'reader, R: Read + Seek> FilteredFilesIterator<'reader, R> {
     }
 }
 
-impl<R: Read + Seek> Iterator for FilteredFilesIterator<'_, R> {
-    type Item = InnoResult<(ExtractEntry, Vec<u8>)>;
+impl<'reader, R: Read + Seek> Iterator for FilteredFilesIterator<'reader, R> {
+    type Item = InnoResult<(ExtractEntry<'reader>, Vec<u8>)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let (entry, mut reader) = match self.files.next()? {

@@ -13,8 +13,8 @@ impl<'reader, R: Read + Seek> FilesIterator<'reader, R> {
     }
 }
 
-impl<R: Read + Seek> Iterator for FilesIterator<'_, R> {
-    type Item = InnoResult<(ExtractEntry, Vec<u8>)>;
+impl<'reader, R: Read + Seek> Iterator for FilesIterator<'reader, R> {
+    type Item = InnoResult<(ExtractEntry<'reader>, Vec<u8>)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next()

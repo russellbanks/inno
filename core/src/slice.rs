@@ -28,14 +28,24 @@ use zerocopy::LE;
 
 use crate::read::{DataSource, ReadBytesExt};
 
-/// The first bytes of every slice file. The two spellings are the 16-bit and
-/// 32-bit builds of Inno Setup, and nothing else about them differs.
+/// The first bytes of a slice file whose size follows as 32 bits. The two
+/// spellings are the 16-bit and 32-bit builds of Inno Setup, and nothing else
+/// about them differs.
 const MAGIC: [&[u8; 8]; 2] = [b"idska16\x1a", b"idska32\x1a"];
 
-/// What a slice file's own header takes up: the magic and the size that
-/// follows it. Offsets recorded in the installer count from the start of the
-/// file, so this is where a slice's first chunk can be.
+/// The first bytes of a slice file whose size follows as 64 bits, which Inno
+/// Setup writes from 7.
+///
+/// <https://github.com/jrsoftware/issrc/blob/is-7_1_1/Projects/Src/Shared.Struct.pas#L43>
+const MAGIC_64: &[u8; 8] = b"idskb32\x1a";
+
+/// What a slice file's own header takes up: the magic and the 32-bit size
+/// that follows it. Offsets recorded in the installer count from the start of
+/// the file, so this is where a slice's first chunk can be.
 const HEADER_SIZE: u64 = 12;
+
+/// What a slice file's header takes up when its size is 64 bits.
+const HEADER_SIZE_64: u64 = 16;
 
 /// How many slice files one disk is split into. Inno Setup's `SlicesPerDisk`
 /// directive takes 1 to 26, the range a single letter can name.
@@ -103,19 +113,22 @@ fn filename(base: &str, slice: u32, slices_per_disk: SlicesPerDisk) -> String {
     )
 }
 
-/// Reads and checks a slice file's own header, returning the size it claims.
-fn read_header(reader: &mut impl Read, name: &str) -> io::Result<u64> {
+/// Reads and checks a slice file's own header, returning the size it claims
+/// and how long the header is.
+fn read_header(reader: &mut impl Read, name: &str) -> io::Result<(u64, u64)> {
     let mut magic = [0_u8; 8];
     reader.read_exact(&mut magic)?;
 
-    if !MAGIC.contains(&&magic) {
-        return Err(io::Error::new(
+    if MAGIC.contains(&&magic) {
+        Ok((u64::from(reader.read_u32::<LE>()?), HEADER_SIZE))
+    } else if &magic == MAGIC_64 {
+        Ok((reader.read_u64::<LE>()?, HEADER_SIZE_64))
+    } else {
+        Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{name} does not begin like a slice of an installer"),
-        ));
+        ))
     }
-
-    Ok(u64::from(reader.read_u32::<LE>()?))
 }
 
 /// The slice files of one installer, opened as they are needed.
@@ -136,6 +149,8 @@ pub(crate) struct Slices {
 struct Open {
     slice: u32,
     size: u64,
+    /// Where the slice's data starts, just past its header.
+    data_start: u64,
     reader: BufReader<File>,
 }
 
@@ -217,11 +232,12 @@ impl Slices {
             let mut reader = BufReader::new(File::open(&path).map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", path.display()))
             })?);
-            let size = read_header(&mut reader, &path.to_string_lossy())?;
+            let (size, data_start) = read_header(&mut reader, &path.to_string_lossy())?;
 
             self.open = Some(Open {
                 slice,
                 size,
+                data_start,
                 reader,
             });
         }
@@ -277,9 +293,9 @@ impl Read for Slices {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(error) => return Err(error),
         };
-        open.reader.seek(SeekFrom::Start(HEADER_SIZE))?;
+        open.reader.seek(SeekFrom::Start(open.data_start))?;
         let remaining =
-            usize::try_from(open.size.saturating_sub(HEADER_SIZE)).unwrap_or(usize::MAX);
+            usize::try_from(open.size.saturating_sub(open.data_start)).unwrap_or(usize::MAX);
         let wanted = buffer.len().min(remaining);
         open.reader.read(&mut buffer[..wanted])
     }
@@ -333,7 +349,7 @@ mod tests {
 
     use std::io::{Read, Write};
 
-    use super::{HEADER_SIZE, Slices, SlicesPerDisk, filename, read_header};
+    use super::{HEADER_SIZE, HEADER_SIZE_64, Slices, SlicesPerDisk, filename, read_header};
     use crate::read::DataSource;
 
     /// Writes a slice file holding `content` after its header, and returns
@@ -354,6 +370,31 @@ mod tests {
         file.write_all(content).expect("content");
 
         (directory, installer)
+    }
+
+    /// Writes a slice file as Inno Setup 7 does, with a 64-bit size.
+    fn slice_64_on_disk(directory: &std::path::Path, content: &[u8], slice: u32) {
+        let mut file =
+            std::fs::File::create(directory.join(filename("setup_game", slice, per_disk(1))))
+                .expect("create slice");
+        file.write_all(b"idskb32\x1a").expect("magic");
+        let size = HEADER_SIZE_64 + content.len() as u64;
+        file.write_all(&size.to_le_bytes()).expect("size");
+        file.write_all(content).expect("content");
+    }
+
+    #[test]
+    fn a_chunk_runs_on_past_a_64_bit_slice_header_into_the_next_slice() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        slice_64_on_disk(directory.path(), b"first half, ", 0);
+        slice_64_on_disk(directory.path(), b"second half", 1);
+        let installer = directory.path().join("setup_game.exe");
+        let mut slices = Slices::beside(&installer, per_disk(1));
+
+        slices.seek_to(0, HEADER_SIZE_64).expect("seek");
+        let mut out = String::new();
+        slices.read_to_string(&mut out).expect("read");
+        assert_eq!(out, "first half, second half");
     }
 
     #[test]
@@ -456,14 +497,27 @@ mod tests {
     fn a_slice_header_gives_up_the_size_it_claims() {
         let mut data = b"idska32\x1a".to_vec();
         data.extend_from_slice(&1234_u32.to_le_bytes());
-        assert_eq!(read_header(&mut data.as_slice(), "test").unwrap(), 1234);
+        assert_eq!(
+            read_header(&mut data.as_slice(), "test").unwrap(),
+            (1234, HEADER_SIZE)
+        );
+    }
+
+    #[test]
+    fn a_slice_from_inno_setup_7_has_a_64_bit_size() {
+        let mut data = b"idskb32\x1a".to_vec();
+        data.extend_from_slice(&502_336_u64.to_le_bytes());
+        assert_eq!(
+            read_header(&mut data.as_slice(), "test").unwrap(),
+            (502_336, HEADER_SIZE_64)
+        );
     }
 
     #[test]
     fn the_sixteen_bit_spelling_of_the_magic_is_also_a_slice() {
         let mut data = b"idska16\x1a".to_vec();
         data.extend_from_slice(&7_u32.to_le_bytes());
-        assert_eq!(read_header(&mut data.as_slice(), "test").unwrap(), 7);
+        assert_eq!(read_header(&mut data.as_slice(), "test").unwrap().0, 7);
     }
 
     #[test]

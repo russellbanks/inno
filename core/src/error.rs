@@ -31,8 +31,20 @@ pub enum InnoError {
         inner: ChecksumMismatchError,
     },
     #[cfg(feature = "extract")]
-    #[error("Encrypted installers are not supported for extraction")]
+    #[cfg_attr(
+        feature = "decrypt",
+        error("File data is encrypted, and a password is needed to extract it")
+    )]
+    #[cfg_attr(
+        not(feature = "decrypt"),
+        error("File data is encrypted, and extracting it needs the `decrypt` feature")
+    )]
     Encrypted,
+    #[error("The installer's setup data is encrypted, and a password is needed to read it")]
+    PasswordRequired,
+    #[cfg(feature = "decrypt")]
+    #[error("Incorrect password")]
+    IncorrectPassword,
     #[cfg(feature = "extract")]
     #[error(
         "Invalid data chunk magic: expected {magic}, got {0:02X?}",

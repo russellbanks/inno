@@ -29,7 +29,7 @@ cargo +nightly fmt                            # rustfmt.toml uses unstable optio
 ```
 
 CI (`.github/workflows/ci.yml`) also runs:
-- `cargo hack check --feature-powerset --optional-deps` and `cargo hack test --workspace --feature-powerset --optional-deps`. Code must compile under every combination of the `chrono`, `jiff`, and `extract` features.
+- `cargo hack check --feature-powerset --optional-deps` and `cargo hack test --workspace --feature-powerset --optional-deps`. Code must compile under every combination of the `chrono`, `jiff`, `decrypt`, and `extract` features.
 - `cargo hack --workspace msrv verify`, `cargo minimal-versions check --workspace`, and `cargo-machete`, which checks for unused dependencies.
 - `cargo publish --package inno --dry-run`
 
@@ -64,6 +64,9 @@ Adding support for a new Inno Setup version usually means: bump `MAX_SUPPORTED_V
 
 ### Extraction (`extract` feature)
 `Inno::files()`, `filtered_files(pred)`, and `streaming_files(pred)` (in `core/src/iterator/`) read file data from the executable (`read::Embedded`) or from `.bin` slices next to it (`slice::Slices`; use `Inno::open(path)` or `.located_at(path)` so they can be found). `read/data_chunk.rs` and `read/chunk/` handle per-chunk compression (zlib, LZMA1, LZMA2), encryption (`encryption/`), and the CALL/JMP instruction filters (`entry/location/compression_filter.rs`). Checksums (CRC32, Adler32, MD5, SHA-1, SHA-256 in `entry/checksum/`) are verified as data is read. Many files can share one `FileLocation`, so iterators must not de-duplicate entries by location.
+
+### Decryption (`decrypt` feature)
+`encryption/key.rs` turns a password into a `DecryptionKey`: before 6.4 the encoded password itself (each ARC4 chunk is keyed with SHA-1 or MD5 of its 8-byte salt plus the password, then 1000 keystream bytes are discarded), and from 6.4 a PBKDF2-SHA256 key over the UTF-16LE password plus the base nonce. Each XChaCha20 stream's nonce is the base nonce XORed with its start offset and first slice. Streams without a chunk use reserved slices (`!0` for the password test, `!1` and `!2` for the primary and secondary header streams of a 6.5+ `Encryption=full` installer). Header decryption happens in `InnoBlockReader` after each block's CRC check, with one keystream across blocks. Chunk decryption wraps the source in `encryption::Decrypt` after the magic (and ARC4 salt), before decompression. Without the feature, `Cipher` and `DecryptionKey` are empty enums so the plumbing still compiles.
 
 ### Path templates (`core/src/path/`)
 Fields that hold an Inno Setup path, such as `File::destination`, `Icon::filename`, or `Ini::file_path`, return `InnoPath<'_>` rather than `&str`. An `InnoPath` is a template mixing literal text with `{constants}`. `InnoPath::to_relative_path(resolver)` is the only way to turn one into a path that is safe to join onto a directory: it always rejects `..`, absolute paths, invalid characters, and reserved names such as `CON`. A `ResolveConstant` (`ByName`, or a closure via `path::from_fn`) decides what each constant expands to. Never join a raw destination string onto a directory. New getters for path fields should return `InnoPath` too.

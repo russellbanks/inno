@@ -17,14 +17,18 @@ inno = "0.7"
 ## Example
 
 ```rust
+use std::fs::File;
+
 use inno::{Inno, error::InnoResult};
 
 fn main() -> InnoResult<()> {
-    let inno_file = File::new("innosetup-7.1.0-x64.exe").unwrap();
+    let file = File::open("innosetup-7.1.0-x64.exe")?;
 
     let inno = Inno::new(file)?;
 
-    println!("{}", inno.header().app_name());
+    if let Some(app_name) = inno.header().app_name() {
+        println!("{app_name}");
+    }
 
     Ok(())
 }

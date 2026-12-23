@@ -18,6 +18,7 @@ pub struct Wizard {
     back_images_dynamic_dark: Vec<Vec<u8>>,
     decompressor_dll: Vec<u8>,
     decrypt_dll: Vec<u8>,
+    seven_zip_dll: Vec<u8>,
 }
 
 impl Wizard {
@@ -57,6 +58,16 @@ impl Wizard {
         // Inno Setup 6.4 replaced ISCrypt.dll with built-in encryption
         if version < (6, 4) && header.flags.contains(HeaderFlags::ENCRYPTION_USED) {
             wizard.decrypt_dll = reader.read_raw_pascal_string()?;
+        }
+
+        // From 6.5, `ArchiveExtraction=enhanced`, `enhanced/nopassword` or `full` bundles one of
+        // Inno Setup's 7-Zip libraries, and the header names it.
+        // https://github.com/jrsoftware/issrc/blob/is-6_5_0/Projects/Src/Compiler.SetupCompiler.pas#L6989
+        if header
+            .seven_zip_library_name()
+            .is_some_and(|name| !name.is_empty())
+        {
+            wizard.seven_zip_dll = reader.read_raw_pascal_string()?;
         }
 
         Ok(wizard)
@@ -142,6 +153,18 @@ impl Wizard {
     pub fn decrypt_dll(&self) -> &[u8] {
         &self.decrypt_dll
     }
+
+    /// Returns the 7-Zip library that Inno Setup 6.5 and later bundle for extracting archives
+    /// when the script sets `ArchiveExtraction` to `enhanced`, `enhanced/nopassword` or `full`.
+    ///
+    /// Empty if the installer does not bundle one. [`Header::seven_zip_library_name`] gives its
+    /// file name.
+    #[doc(alias = "SevenZipDLL")]
+    #[must_use]
+    #[inline]
+    pub fn seven_zip_dll(&self) -> &[u8] {
+        &self.seven_zip_dll
+    }
 }
 
 impl fmt::Debug for Wizard {
@@ -186,6 +209,51 @@ impl fmt::Debug for Wizard {
             )
             .field("DecompressorDLL (length)", &self.decompressor_dll().len())
             .field("DecryptDLL (length)", &self.decrypt_dll().len())
+            .field("SevenZipDLL (length)", &self.seven_zip_dll().len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Wizard;
+    use crate::{header::Header, version::InnoVersion};
+
+    /// The six image lists a 6.7 installer writes, each empty, followed by
+    /// `rest`.
+    fn stream(rest: &[u8]) -> Vec<u8> {
+        let mut stream = [0_u8; 6 * 4].to_vec();
+        stream.extend_from_slice(rest);
+        stream
+    }
+
+    #[test]
+    fn a_bundled_7zip_library_is_read_after_the_images() {
+        let mut header = Header::default();
+        header.set_seven_zip_library_name("is7zxa.dll");
+
+        let mut dll = 3_u32.to_le_bytes().to_vec();
+        dll.extend_from_slice(b"MZ!");
+        let stream = stream(&dll);
+
+        let mut reader = stream.as_slice();
+        let wizard = Wizard::read(&mut reader, &header, InnoVersion::new(7, 1, 1, 0)).unwrap();
+        assert_eq!(wizard.seven_zip_dll(), b"MZ!");
+        assert!(reader.is_empty());
+    }
+
+    #[test]
+    fn without_a_7zip_library_nothing_more_is_read() {
+        let stream = stream(b"next");
+
+        let mut reader = stream.as_slice();
+        let wizard = Wizard::read(
+            &mut reader,
+            &Header::default(),
+            InnoVersion::new(7, 1, 1, 0),
+        )
+        .unwrap();
+        assert!(wizard.seven_zip_dll().is_empty());
+        assert_eq!(reader, b"next");
     }
 }

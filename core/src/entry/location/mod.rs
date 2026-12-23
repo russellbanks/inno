@@ -40,6 +40,17 @@ pub struct FileLocation {
 }
 
 impl FileLocation {
+    /// Builds a location of `file` in `chunk`, for tests that need one without
+    /// an installer to read it from.
+    #[cfg(test)]
+    pub(crate) fn new(chunk: Chunk, file: File) -> Self {
+        Self {
+            chunk,
+            file,
+            ..Self::default()
+        }
+    }
+
     pub fn read<R>(mut reader: R, header: &Header, version: InnoVersion) -> io::Result<Self>
     where
         R: io::Read,

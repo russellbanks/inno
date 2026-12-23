@@ -48,6 +48,11 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
     entries: VecDeque<ExtractEntry>,
     /// The chunk the reader is positioned in, so an entry in a different one
     /// re-points it rather than seeking inside the wrong chunk.
+    ///
+    /// Cleared when opening, skipping through or reading the chunk fails,
+    /// because the decoder may have stopped part way through a read and its
+    /// position no longer matches `current_position`. The next entry then
+    /// opens the chunk again, as Setup does with `FNeedReset`.
     chunk: Option<Chunk>,
     current_position: u64,
     block: Box<[u8; BLOCK]>,
@@ -157,6 +162,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         // one pass per chunk in practice rather than a rewind per entry.
         if self.chunk != Some(chunk) || target_offset < self.current_position {
             if let Err(err) = self.reader.reinitialize(&chunk) {
+                self.chunk = None;
                 return Some(Err(err));
             }
 
@@ -172,6 +178,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
                     .take(target_offset - self.current_position),
                 &mut io::sink(),
             ) {
+                self.chunk = None;
                 return Some(Err(err.into()));
             }
 
@@ -201,7 +208,10 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
     fn fill_block(&mut self, limit: u64, at: usize) -> io::Result<usize> {
         let count = usize::try_from(limit.min((BLOCK - at) as u64)).unwrap_or(BLOCK - at);
 
-        self.reader.read_exact(&mut self.block[at..at + count])?;
+        if let Err(error) = self.reader.read_exact(&mut self.block[at..at + count]) {
+            self.chunk = None;
+            return Err(error);
+        }
         self.current_position += count as u64;
         self.block_start = 0;
         self.block_end = at + count;
@@ -402,9 +412,121 @@ impl<R: Read + Seek> fmt::Debug for FileReader<'_, '_, R> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Cursor, Read};
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
     use super::{Checksum, CompressionFilter, FileReader, StreamingFiles};
+    use crate::{
+        entry::{File, FileLocation, location},
+        error::InnoError,
+        iterator::ExtractEntry,
+        read::chunk::{Chunk, Encryption},
+    };
+
+    /// A stored chunk at the start of the data, holding `hello`.
+    const DATA: &[u8] = b"zlb\x1ahello";
+
+    fn stored_chunk(start_offset: u64) -> Chunk {
+        Chunk {
+            start_offset,
+            original_size: 5,
+            ..Chunk::default()
+        }
+    }
+
+    /// Queues the `size` bytes at `offset` in `chunk` to be read next.
+    fn queue<R: Read + Seek>(
+        files: &mut StreamingFiles<'_, R>,
+        chunk: Chunk,
+        offset: u64,
+        size: u64,
+    ) {
+        let checksum = Checksum::new_crc32(crc32fast::hash(
+            &DATA[4..][usize::try_from(offset).unwrap()..][..usize::try_from(size).unwrap()],
+        ));
+        let file = location::File {
+            offset,
+            size,
+            checksum,
+            compression_filter: CompressionFilter::default(),
+        };
+        let index = files.entries.len();
+        files.entries.push_back(ExtractEntry::new(
+            index,
+            File::default(),
+            FileLocation::new(chunk, file),
+        ));
+    }
+
+    fn read_next<R: Read + Seek>(files: &mut StreamingFiles<'_, R>) -> Result<Vec<u8>, String> {
+        let (_, mut reader) = files.next().unwrap().map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn a_chunk_that_fails_to_open_does_not_stop_the_files_after_it() {
+        let mut data = Cursor::new(DATA);
+        let mut files = StreamingFiles::over(&mut data);
+
+        let encrypted = Chunk {
+            encryption: Encryption::Arc4Sha1,
+            ..stored_chunk(0)
+        };
+        queue(&mut files, encrypted, 0, 5);
+        // Starts at `h`, which is not the magic.
+        queue(&mut files, stored_chunk(4), 0, 5);
+        queue(&mut files, stored_chunk(0), 0, 5);
+
+        assert!(matches!(files.next(), Some(Err(InnoError::Encrypted))));
+        assert!(matches!(
+            files.next(),
+            Some(Err(InnoError::InvalidChunkMagic(_)))
+        ));
+        assert_eq!(read_next(&mut files).unwrap(), b"hello");
+    }
+
+    /// Hands out at most two bytes a read, and fails the first read that
+    /// starts at `fail_at`.
+    struct Flaky {
+        inner: Cursor<&'static [u8]>,
+        fail_at: Option<u64>,
+    }
+
+    impl Read for Flaky {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.fail_at == Some(self.inner.position()) {
+                self.fail_at = None;
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let len = buf.len().min(2);
+            self.inner.read(&mut buf[..len])
+        }
+    }
+
+    impl Seek for Flaky {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn a_failed_read_opens_the_chunk_again_for_the_next_file() {
+        // The read of `hel` fails after `he` has left the chunk, so carrying
+        // on from there would skip `llo` to reach the next file.
+        let mut data = Flaky {
+            inner: Cursor::new(DATA),
+            fail_at: Some(6),
+        };
+        let mut files = StreamingFiles::over(&mut data);
+        queue(&mut files, stored_chunk(0), 0, 3);
+        queue(&mut files, stored_chunk(0), 3, 2);
+
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert_eq!(read_next(&mut files).unwrap(), b"lo");
+    }
 
     /// A checksum failure has to reach the caller through `Read`, which only
     /// carries `io::Error`.

@@ -3,7 +3,10 @@ use std::io::{self, Read, Seek};
 use crate::{
     Source,
     error::InnoResult,
-    read::{chunk::Chunk, data_chunk::DataChunkReader},
+    read::{
+        chunk::Chunk,
+        data_chunk::{DataChunkReader, source_lost},
+    },
 };
 
 pub(super) enum FilesReader<'reader, R: Read + Seek> {
@@ -23,11 +26,11 @@ impl<R: Read + Seek> FilesReader<'_, R> {
         self
     }
 
+    /// Opens `chunk`. If that fails, the source stays here to open the next
+    /// one with, as [`DataChunkReader::new`] describes.
     pub(super) fn to_chunk_mut(&mut self, chunk: &Chunk) -> InnoResult<&mut Self> {
-        if let Self::Source(reader) = self
-            && let Some(reader) = reader.take()
-        {
-            let chunk_reader = DataChunkReader::new(reader, chunk)?;
+        if let Self::Source(source) = self {
+            let chunk_reader = DataChunkReader::new(source, chunk)?;
             *self = FilesReader::Chunk(Some(chunk_reader));
         }
 
@@ -45,7 +48,7 @@ impl<R: Read + Seek> Read for FilesReader<'_, R> {
         match self {
             Self::Source(Some(reader)) => reader.read(buf),
             Self::Chunk(Some(reader)) => reader.read(buf),
-            _ => unreachable!(),
+            Self::Source(None) | Self::Chunk(None) => Err(source_lost()),
         }
     }
 }

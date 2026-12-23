@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `enhanced/nopassword` or `full` can now be read. Previously, they failed with "Unexpected data at
   end of primary Inno header stream", because the 7-Zip library bundled at its end was not read.
   ([#251])
+- `files`, `filtered_files` and `streaming_files` carry on after a file fails. Previously, once a
+  chunk failed to open (for an encrypted file, a missing `.bin` slice or a bad chunk magic), the
+  next file panicked. After a read failed part way through a solid chunk, the files after it in
+  that chunk were reported as damaged; the chunk is now opened again for them. ([#253])
 
 ### Security
 
@@ -73,3 +77,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#248]: https://github.com/russellbanks/inno/pull/248
 [#251]: https://github.com/russellbanks/inno/pull/251
 [#252]: https://github.com/russellbanks/inno/pull/252
+[#253]: https://github.com/russellbanks/inno/pull/253

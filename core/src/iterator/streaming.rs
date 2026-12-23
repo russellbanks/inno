@@ -83,6 +83,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
             }
         }
 
+        // `SetupLoader` refuses a negative data offset.
         let data_offset = inno
             .inner
             .setup_loader

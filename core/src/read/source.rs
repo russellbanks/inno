@@ -50,8 +50,15 @@ impl<R: Read + Seek> DataSource for Embedded<R> {
             ));
         }
 
-        self.reader
-            .seek(SeekFrom::Start(self.data_offset + offset))?;
+        let position = self.data_offset.checked_add(offset).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "a chunk starts {offset} bytes into the data, past where any file can reach"
+                ),
+            )
+        })?;
+        self.reader.seek(SeekFrom::Start(position))?;
         Ok(())
     }
 }
@@ -79,5 +86,12 @@ mod tests {
         let mut source = Embedded::new(Cursor::new(vec![0; 64]), 0);
         let error = source.seek_to(1, 0).unwrap_err();
         assert!(error.to_string().contains("slice 1"), "{error}");
+    }
+
+    #[test]
+    fn an_offset_that_overflows_is_an_error_rather_than_a_panic() {
+        let mut source = Embedded::new(Cursor::new(vec![0; 64]), u64::MAX - 1);
+        let error = source.seek_to(0, 5).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 }

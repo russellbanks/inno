@@ -274,6 +274,18 @@ impl SetupLoader {
             }
         }
 
+        // From revision 2 these are signed 64-bit integers, but Setup never writes a negative
+        // one. Taken as unsigned, a negative offset would point somewhere arbitrary.
+        for (name, offset) in [("header", header_offset), ("data", data_offset)] {
+            if offset < 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the setup loader gives a negative {name} offset, {offset}"),
+                )
+                .into());
+            }
+        }
+
         Ok(Self {
             signature,
             version: loader_version,
@@ -380,9 +392,44 @@ impl SetupLoader {
 #[cfg(test)]
 mod tests {
     use super::SetupLoader;
+    use crate::error::InnoError;
 
     #[test]
     fn size() {
         assert_eq!(size_of::<SetupLoader>(), 80);
+    }
+
+    /// A revision 2 loader table, as Inno Setup 6.5 and later write it, with
+    /// a correct checksum.
+    fn table(header_offset: i64, data_offset: i64) -> Vec<u8> {
+        let mut table = b"rDlPtS\xCD\xE6\xD7{\x0B*".to_vec();
+        table.extend_from_slice(&2_u32.to_le_bytes()); // revision
+        table.extend_from_slice(&0_i64.to_le_bytes()); // minimum setup size
+        table.extend_from_slice(&0_i64.to_le_bytes()); // exe offset
+        table.extend_from_slice(&0_u32.to_le_bytes()); // exe uncompressed size
+        table.extend_from_slice(&0_u32.to_le_bytes()); // exe CRC-32
+        table.extend_from_slice(&header_offset.to_le_bytes());
+        table.extend_from_slice(&data_offset.to_le_bytes());
+        table.extend_from_slice(&0_u32.to_le_bytes()); // reserved padding
+        let checksum = crc32fast::hash(&table);
+        table.extend_from_slice(&checksum.to_le_bytes());
+        table
+    }
+
+    #[test]
+    fn offsets_are_read_from_a_revision_2_table() {
+        let loader = SetupLoader::new(table(0x1000, 0x2000).as_slice()).unwrap();
+        assert_eq!(loader.header_offset(), 0x1000);
+        assert_eq!(loader.data_offset(), 0x2000);
+    }
+
+    #[test]
+    fn a_negative_offset_is_refused() {
+        for (header_offset, data_offset) in [(-1, 0x2000), (0x1000, -1), (0x1000, i64::MIN)] {
+            assert!(matches!(
+                SetupLoader::new(table(header_offset, data_offset).as_slice()),
+                Err(InnoError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData
+            ));
+        }
     }
 }

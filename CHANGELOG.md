@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A corrupt or malicious installer can no longer abort the process by declaring a string or wizard
   data length of up to 4 GiB. These buffers now grow in 10 KiB chunks as bytes arrive, as
   innoextract does, and reading fails with `UnexpectedEof` if the input ends early.
+- A crafted installer can no longer make `files`, `filtered_files` or `streaming_files` panic. A
+  setup loader table that gives a negative header or data offset is now refused, so `Inno::new`
+  fails with `NotInnoFile`; a negative header offset used to be read as its absolute value. A
+  chunk offset that overflows when added to the data offset is now an `InvalidData` error. ([#252])
 
 [Unreleased]: https://github.com/russellbanks/inno/compare/v0.7.6...HEAD
 [#223]: https://github.com/russellbanks/inno/pull/223
@@ -68,3 +72,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#242]: https://github.com/russellbanks/inno/pull/242
 [#248]: https://github.com/russellbanks/inno/pull/248
 [#251]: https://github.com/russellbanks/inno/pull/251
+[#252]: https://github.com/russellbanks/inno/pull/252

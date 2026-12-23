@@ -88,10 +88,24 @@ impl EncryptionHeader {
         Ok(encryption_header)
     }
 
+    /// Returns what the installer encrypts.
+    ///
+    /// Installers before 6.5 do not store this, and could only encrypt files,
+    /// so for them it is [`EncryptionUse::Files`] if
+    /// [`HeaderFlags::ENCRYPTION_USED`] is set.
+    ///
+    /// [`HeaderFlags::ENCRYPTION_USED`]: crate::header::HeaderFlags::ENCRYPTION_USED
+    #[doc(alias = "EncryptionUse")]
     #[must_use]
     #[inline]
     pub const fn encryption_use(&self) -> EncryptionUse {
         self.encryption_use
+    }
+
+    /// Records that files are encrypted, for a 6.4 installer, whose header
+    /// says so with a flag rather than here.
+    pub(crate) const fn set_files_encrypted(&mut self) {
+        self.encryption_use = EncryptionUse::Files;
     }
 
     #[must_use]

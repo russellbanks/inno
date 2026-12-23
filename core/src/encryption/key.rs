@@ -10,19 +10,24 @@ mod with_decrypt {
     use std::io::{self, Read};
 
     use chacha20::{
-        XChaCha20,
+        ChaCha20Legacy, R20,
         cipher::{KeyIvInit, StreamCipher},
+        hchacha,
     };
-    use encoding_rs::{Encoding, UTF_16LE};
+    use encoding_rs::{
+        BIG5, EUC_KR, Encoding, GBK, SHIFT_JIS, UTF_16LE, WINDOWS_874, WINDOWS_1250, WINDOWS_1251,
+        WINDOWS_1252, WINDOWS_1253, WINDOWS_1254, WINDOWS_1255, WINDOWS_1256, WINDOWS_1257,
+        WINDOWS_1258,
+    };
     use md5::{Digest, Md5};
     use sha1::Sha1;
     use sha2::Sha256;
-    use zeroize::Zeroizing;
+    use zeroize::{Zeroize, Zeroizing};
 
     use crate::{
         InnoInner, MAX_KDF_ITERATIONS,
         encryption::{Arc4, Cipher, EncryptionHeader, EncryptionNonce, EncryptionUse},
-        entry::Checksum,
+        entry::{Checksum, Language},
         error::{HeaderStream, InnoError, InnoResult},
         header::HeaderFlags,
         read::chunk::{Chunk, Encryption},
@@ -109,11 +114,7 @@ mod with_decrypt {
                     return Ok(None);
                 };
                 let full = encryption_header.encryption_use() == EncryptionUse::Full;
-                let encrypted = if version >= (6, 5) {
-                    encryption_header.encryption_use() != EncryptionUse::None
-                } else {
-                    header.flags.contains(HeaderFlags::ENCRYPTION_USED)
-                };
+                let encrypted = encryption_header.encryption_use() != EncryptionUse::None;
 
                 if !password_protected && !encrypted {
                     return Ok(None);
@@ -129,17 +130,22 @@ mod with_decrypt {
 
                 Ok(encrypted.then_some(key))
             } else {
-                let password = encode_password(password, inno.codepage);
-
-                if password_protected
-                    && !legacy_password_matches(
-                        &password,
+                let password = if password_protected {
+                    // An ANSI installer hashed the password in the codepage of
+                    // the machine that compiled it, which it does not record,
+                    // so each likely one is tried until the hash matches.
+                    encode_matching_password(
+                        password,
+                        password_codepages(inno),
                         header.password_hash(),
                         header.password_salt(),
                     )
-                {
-                    return Err(InnoError::IncorrectPassword);
-                }
+                    .ok_or(InnoError::IncorrectPassword)?
+                } else {
+                    // Inno Setup refuses to encrypt without a password, so
+                    // this is a malformed installer; the codepage is a guess.
+                    encode_password(password, inno.codepage).ok_or(InnoError::IncorrectPassword)?
+                };
 
                 Ok(header
                     .flags
@@ -169,7 +175,7 @@ mod with_decrypt {
                 return Err(InnoError::TooManyKdfIterations(iterations));
             }
 
-            let password = encode_password(password, UTF_16LE);
+            let password = encode_utf16(password);
             let mut key = Zeroizing::new([0; 32]);
             pbkdf2::pbkdf2_hmac::<Sha256>(
                 &password,
@@ -199,7 +205,7 @@ mod with_decrypt {
 
         /// Returns the XChaCha20 cipher for a stream with no chunk of its own,
         /// or `None` for an ARC4 key.
-        fn special(&self, context: SpecialContext) -> Option<XChaCha20> {
+        fn special(&self, context: SpecialContext) -> Option<ChaCha20Legacy> {
             match self {
                 Self::XChaCha20 { key, base_nonce } => {
                     Some(xchacha20(key, base_nonce, 0, context.first_slice()))
@@ -277,13 +283,20 @@ mod with_decrypt {
     /// Each stream's nonce is the base nonce with its first 64 bits XORed with
     /// the offset and the next 32 bits with the slice.
     ///
+    /// Inno Setup hashes the key and the first 16 bytes of the nonce with
+    /// HChaCha20, then runs the original ChaCha20 with the last 8 bytes, whose
+    /// block counter is 64 bits wide. `chacha20::XChaCha20` gives the same
+    /// keystream for the first 2^32 blocks but panics after them, which a
+    /// chunk of more than 256 GiB would reach.
+    ///
     /// <https://github.com/jrsoftware/issrc/blob/is-7_1_1/Projects/Src/Shared.EncryptionFunc.pas#L55>
+    /// <https://github.com/jrsoftware/issrc/blob/is-7_1_1/Components/ChaCha20.pas#L187>
     fn xchacha20(
         key: &[u8; 32],
         base_nonce: &EncryptionNonce,
         start_offset: u64,
         first_slice: u32,
-    ) -> XChaCha20 {
+    ) -> ChaCha20Legacy {
         let mut nonce = [0; 24];
         nonce[..8]
             .copy_from_slice(&(base_nonce.random_xor_start_offset() ^ start_offset).to_le_bytes());
@@ -298,17 +311,91 @@ mod with_decrypt {
             bytes.copy_from_slice(&random.to_le_bytes());
         }
 
-        XChaCha20::new(key.into(), (&nonce).into())
+        let (hchacha_input, legacy_nonce) = nonce.split_at(16);
+        let mut subkey = hchacha::<R20>(
+            key.into(),
+            hchacha_input.try_into().unwrap_or_else(|_| unreachable!()),
+        );
+        let cipher = ChaCha20Legacy::new(
+            &subkey,
+            legacy_nonce.try_into().unwrap_or_else(|_| unreachable!()),
+        );
+        subkey.as_mut_slice().zeroize();
+        cipher
     }
 
-    /// Encodes the password as the installer encodes text: UTF-16LE for a
-    /// Unicode installer, its codepage otherwise.
-    fn encode_password(password: &str, codepage: &'static Encoding) -> Zeroizing<Vec<u8>> {
-        Zeroizing::new(if codepage == UTF_16LE {
-            password.encode_utf16().flat_map(u16::to_le_bytes).collect()
-        } else {
-            codepage.encode(password).0.into_owned()
-        })
+    /// The Windows ANSI codepages, which an installer's password may have been
+    /// hashed in when its languages do not say.
+    const ANSI_CODEPAGES: [&Encoding; 14] = [
+        WINDOWS_1252,
+        WINDOWS_1250,
+        WINDOWS_1251,
+        WINDOWS_1253,
+        WINDOWS_1254,
+        WINDOWS_1255,
+        WINDOWS_1256,
+        WINDOWS_1257,
+        WINDOWS_1258,
+        WINDOWS_874,
+        SHIFT_JIS,
+        GBK,
+        EUC_KR,
+        BIG5,
+    ];
+
+    /// Returns the encodings to try a password in for an installer before
+    /// 6.4, most likely first: UTF-16LE alone for a Unicode installer, and for
+    /// an ANSI one its codepage, then those of its languages, then the rest of
+    /// the Windows ANSI codepages.
+    fn password_codepages(inno: &InnoInner) -> impl Iterator<Item = &'static Encoding> {
+        let mut codepages = vec![inno.codepage];
+        if inno.codepage != UTF_16LE {
+            for codepage in inno
+                .languages()
+                .iter()
+                .map(Language::codepage)
+                .chain(ANSI_CODEPAGES)
+            {
+                if !codepages.contains(&codepage) {
+                    codepages.push(codepage);
+                }
+            }
+        }
+        codepages.into_iter()
+    }
+
+    /// Returns the password encoded in the first of `codepages` that can
+    /// represent it and whose encoding matches the installer's hash.
+    fn encode_matching_password(
+        password: &str,
+        codepages: impl IntoIterator<Item = &'static Encoding>,
+        hash: Option<Checksum>,
+        salt: Option<&[u8; 8]>,
+    ) -> Option<Zeroizing<Vec<u8>>> {
+        codepages
+            .into_iter()
+            .filter_map(|codepage| encode_password(password, codepage))
+            .find(|encoded| legacy_password_matches(encoded, hash, salt))
+    }
+
+    /// Encodes the password in `codepage`, or returns `None` if the codepage
+    /// cannot represent it.
+    fn encode_password(password: &str, codepage: &'static Encoding) -> Option<Zeroizing<Vec<u8>>> {
+        if codepage == UTF_16LE {
+            return Some(encode_utf16(password));
+        }
+        let (encoded, _, unmappable) = codepage.encode(password);
+        let encoded = Zeroizing::new(encoded.into_owned());
+        (!unmappable).then_some(encoded)
+    }
+
+    /// Encodes the password as UTF-16LE, into a buffer allocated at its full
+    /// size up front so that no copy of it is left behind by growing one.
+    fn encode_utf16(password: &str) -> Zeroizing<Vec<u8>> {
+        // Each UTF-8 byte becomes at most two bytes of UTF-16.
+        let mut encoded = Zeroizing::new(Vec::with_capacity(password.len() * 2));
+        encoded.extend(password.encode_utf16().flat_map(u16::to_le_bytes));
+        encoded
     }
 
     /// Checks the password against the hash that installers before 6.4 store.
@@ -345,11 +432,14 @@ mod with_decrypt {
     #[cfg(test)]
     mod tests {
         use chacha20::cipher::{KeyIvInit, StreamCipher};
-        use encoding_rs::{UTF_16LE, WINDOWS_1252};
+        use encoding_rs::{UTF_16LE, WINDOWS_1250, WINDOWS_1251, WINDOWS_1252, WINDOWS_1257};
         use sha1::{Digest, Sha1};
         use zeroize::Zeroizing;
 
-        use super::{DecryptionKey, SpecialContext, encode_password, legacy_password_matches};
+        use super::{
+            DecryptionKey, SpecialContext, encode_matching_password, encode_password,
+            legacy_password_matches,
+        };
         use crate::{
             encryption::{EncryptionHeader, EncryptionNonce},
             entry::Checksum,
@@ -415,6 +505,40 @@ mod with_decrypt {
         }
 
         #[test]
+        fn the_keystream_carries_on_past_256_gib_as_inno_setups_does() {
+            use chacha20::cipher::StreamCipherSeek;
+
+            let key = key(EncryptionNonce::default());
+            let DecryptionKey::XChaCha20 { key, base_nonce } = &key else {
+                unreachable!()
+            };
+            // `chacha20::XChaCha20` stops before the block at `u32::MAX`.
+            let last_ietf_block = u64::from(u32::MAX - 1) * 64;
+
+            // Up to the last block `chacha20::XChaCha20` reaches, the keystream
+            // is the same.
+            let mut nonce = [0; 24];
+            nonce[..8].copy_from_slice(&7_u64.to_le_bytes());
+            let mut ietf = chacha20::XChaCha20::new(&[7_u8; 32].into(), &nonce.into());
+            let mut actual = super::xchacha20(key, base_nonce, 7, 0);
+            ietf.seek(last_ietf_block);
+            actual.seek(last_ietf_block);
+            let (mut expected_block, mut actual_block) = ([0_u8; 64], [0_u8; 64]);
+            ietf.apply_keystream(&mut expected_block);
+            actual.apply_keystream(&mut actual_block);
+            assert_eq!(expected_block, actual_block);
+
+            // Past it, through block 2^32, the counter carries into the next
+            // word rather than panicking or starting over.
+            let mut next_block = [0_u8; 128];
+            actual.apply_keystream(&mut next_block);
+            let mut first_block = [0_u8; 64];
+            super::xchacha20(key, base_nonce, 7, 0).apply_keystream(&mut first_block);
+            assert_ne!(next_block[64..], first_block);
+            assert_ne!(next_block[64..], [0; 64]);
+        }
+
+        #[test]
         fn special_streams_differ_from_each_other_and_from_chunk_zero() {
             let key = key(EncryptionNonce::default());
             let DecryptionKey::XChaCha20 {
@@ -446,16 +570,77 @@ mod with_decrypt {
         #[test]
         fn passwords_are_encoded_as_the_installer_encodes_text() {
             assert_eq!(
-                encode_password("pä", UTF_16LE).as_slice(),
+                encode_password("pä", UTF_16LE).unwrap().as_slice(),
                 [b'p', 0, 0xE4, 0]
             );
-            assert_eq!(encode_password("pä", WINDOWS_1252).as_slice(), [b'p', 0xE4]);
+            assert_eq!(
+                encode_password("pä", WINDOWS_1252).unwrap().as_slice(),
+                [b'p', 0xE4]
+            );
+            assert_eq!(
+                encode_password("пä😀", UTF_16LE).unwrap().as_slice(),
+                [0x3F, 0x04, 0xE4, 0, 0x3D, 0xD8, 0x00, 0xDE]
+            );
+        }
+
+        #[test]
+        fn a_codepage_that_cannot_represent_the_password_is_skipped() {
+            assert!(encode_password("пароль", WINDOWS_1252).is_none());
+            assert_eq!(
+                encode_password("п", WINDOWS_1251).unwrap().as_slice(),
+                [0xEF]
+            );
+        }
+
+        #[test]
+        fn the_password_is_tried_in_each_codepage_until_its_hash_matches() {
+            let salt = *b"saltsalt";
+            let hash = |password: &[u8]| {
+                Checksum::new_sha1(
+                    Sha1::new()
+                        .chain_update(b"PasswordCheckHash")
+                        .chain_update(salt)
+                        .chain_update(password)
+                        .finalize()
+                        .into(),
+                )
+            };
+
+            // Compiled on a Russian system, in an installer whose own codepage
+            // is Windows-1252: 1252 cannot hold the password and 1250 hashes it
+            // differently, so 1251 is the one that matches.
+            let russian = hash(&[0xEF, 0xE0, 0xF0, 0xEE, 0xEB, 0xFC]);
+            let encoded = encode_matching_password(
+                "пароль",
+                [WINDOWS_1252, WINDOWS_1250, WINDOWS_1251],
+                Some(russian),
+                Some(&salt),
+            );
+            assert_eq!(
+                encoded.unwrap().as_slice(),
+                [0xEF, 0xE0, 0xF0, 0xEE, 0xEB, 0xFC]
+            );
+
+            // Bytes valid in two codepages are kept only where the hash agrees.
+            let latin2 = hash(&[0xB9]);
+            let encoded = encode_matching_password(
+                "ą",
+                [WINDOWS_1257, WINDOWS_1250],
+                Some(latin2),
+                Some(&salt),
+            );
+            assert_eq!(encoded.unwrap().as_slice(), [0xB9]);
+
+            assert!(
+                encode_matching_password("пароль", [WINDOWS_1252], Some(russian), Some(&salt))
+                    .is_none()
+            );
         }
 
         #[test]
         fn a_salted_sha1_hash_matches_inno_setup_5() {
             let salt = *b"saltsalt";
-            let password = encode_password("secret", UTF_16LE);
+            let password = encode_password("secret", UTF_16LE).unwrap();
             let expected = Sha1::new()
                 .chain_update(b"PasswordCheckHash")
                 .chain_update(salt)
@@ -466,7 +651,7 @@ mod with_decrypt {
 
             assert!(legacy_password_matches(&password, Some(hash), Some(&salt)));
             assert!(!legacy_password_matches(
-                &encode_password("wrong", UTF_16LE),
+                &encode_password("wrong", UTF_16LE).unwrap(),
                 Some(hash),
                 Some(&salt)
             ));
@@ -474,7 +659,7 @@ mod with_decrypt {
 
         #[test]
         fn before_4_2_2_the_hash_is_unsalted() {
-            let password = encode_password("secret", WINDOWS_1252);
+            let password = encode_password("secret", WINDOWS_1252).unwrap();
             let md5 = md5::Md5::digest(password.as_slice());
             let crc32 = crc32fast::hash(&password);
 

@@ -1,7 +1,7 @@
 use std::io::{self, Read};
 
 #[cfg(feature = "decrypt")]
-use chacha20::{XChaCha20, cipher::StreamCipher};
+use chacha20::{ChaCha20Legacy, cipher::StreamCipher};
 
 #[cfg(feature = "decrypt")]
 use super::arc4::Arc4;
@@ -17,7 +17,10 @@ pub enum Cipher {
     Arc4(Box<Arc4>),
     /// Inno Setup 6.4 and later.
     #[cfg(feature = "decrypt")]
-    XChaCha20(Box<XChaCha20>),
+    /// XChaCha20, built as Inno Setup builds it: [`ChaCha20Legacy`] keyed with
+    /// HChaCha20, whose 64-bit block counter does not run out at 256 GiB as
+    /// the IETF counter in `chacha20::XChaCha20` does.
+    XChaCha20(Box<ChaCha20Legacy>),
 }
 
 impl Cipher {

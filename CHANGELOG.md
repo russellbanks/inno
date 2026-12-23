@@ -31,8 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Header::password_hash` and `Header::password_salt`, which installers before 6.4 check a password
   against. ([#249])
 - `innex --password`, for installers that encrypt their setup data or files. The password can also
-  come from the `INNEX_PASSWORD` environment variable, which keeps it out of process listings and
-  shell history. ([#249])
+  come from the `INNEX_PASSWORD` environment variable, which keeps it out of process listings. A
+  password from there is used only for installers that need one, and if it is wrong for an
+  installer that can be read without it, innex warns and carries on. ([#249])
 
 ### Changed
 
@@ -48,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Some of its variants exist only with certain features, so without this, enabling a feature
   anywhere in a dependency graph could break a crate with an exhaustive `match`. ([#249])
 - **Breaking:** `InnoError` has new variants: `PasswordRequired`, returned by `Inno::new` for an
-  installer that encrypts its setup data, and, with `decrypt`, `IncorrectPassword`.
+  installer that encrypts its setup data, and, with `decrypt`, `IncorrectPassword` and
+  `TooManyKdfIterations`.
   `InnoError::Encrypted` now means that an encrypted file was read without a password, or without
   the `decrypt` feature. ([#249])
 
@@ -81,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#249])
 - innex now finds the `.bin` slices beside an installer that keeps its data outside the executable.
   ([#249])
+- `EncryptionHeader::encryption_use` now returns `Files` for an Inno Setup 6.4 installer that
+  encrypts its files. Previously, it returned `None` for every 6.4 installer, since 6.4 records this
+  with a header flag instead. ([#249])
 
 ### Security
 

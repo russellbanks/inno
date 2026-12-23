@@ -611,7 +611,8 @@ impl Inno<io::BufReader<fs::File>> {
     /// # Errors
     ///
     /// Returns an error if the file cannot be opened or is not an Inno Setup
-    /// installer.
+    /// installer, or [`InnoError::PasswordRequired`] if it encrypts its setup
+    /// data, which `open_with_password` can read.
     ///
     /// [`new`]: Self::new
     /// [`located_at`]: Self::located_at
@@ -629,7 +630,9 @@ impl Inno<io::BufReader<fs::File>> {
     /// # Errors
     ///
     /// Returns an error if the file cannot be opened or is not an Inno Setup
-    /// installer, or [`InnoError::IncorrectPassword`] if the password is wrong.
+    /// installer, [`InnoError::IncorrectPassword`] if the password is wrong,
+    /// or [`InnoError::TooManyKdfIterations`] if deriving the key would take
+    /// unreasonably long.
     ///
     /// [`with_password`]: Self::with_password
     /// [`located_at`]: Self::located_at
@@ -683,8 +686,10 @@ impl<R: Read + Seek> Inno<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`InnoError::IncorrectPassword`] if the password is wrong. The
-    /// password the installer already had, if any, is kept.
+    /// Returns [`InnoError::IncorrectPassword`] if the password is wrong, or
+    /// [`InnoError::TooManyKdfIterations`] if deriving the key would take
+    /// unreasonably long. The password the installer already had, if any, is
+    /// kept.
     #[cfg(feature = "decrypt")]
     pub fn set_password(&mut self, password: &str) -> InnoResult<()> {
         if let Some(key) = DecryptionKey::derive(password, &self.inner)? {

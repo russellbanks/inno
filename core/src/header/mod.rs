@@ -394,6 +394,13 @@ impl Header {
 
         header.flags |= Self::read_flags(&mut reader, version)?;
 
+        // 6.4 has an encryption header but says what it encrypts with a flag.
+        if let Some(encryption_header) = header.encryption_header.as_mut()
+            && header.flags.contains(HeaderFlags::ENCRYPTION_USED)
+        {
+            encryption_header.set_files_encrypted();
+        }
+
         if version < (3, 0, 4) {
             header.privileges_required = PrivilegeLevel::from(header.flags);
         }
@@ -1196,12 +1203,12 @@ impl Header {
     /// From 4.2.2 this is the SHA-1 (MD5 before 5.3.9) of `PasswordCheckHash`, the
     /// [`password_salt`] and the password. Earlier versions hash the password alone, with MD5
     /// from 4.2.0 and CRC-32 before that. 6.4 and later check passwords with the
-    /// [`encryption_header`] instead.
+    /// [`Inno::encryption_header`] instead.
     ///
     /// The hash is only meaningful if [`HeaderFlags::PASSWORD`] is set.
     ///
     /// [`password_salt`]: Self::password_salt
-    /// [`encryption_header`]: Self::encryption_header
+    /// [`Inno::encryption_header`]: crate::Inno::encryption_header
     #[doc(alias = "PasswordHash")]
     #[must_use]
     #[inline]
@@ -1218,10 +1225,12 @@ impl Header {
         self.password_salt.as_ref()
     }
 
-    /// Returns the encryption header.
+    /// Returns the encryption header, which is here only in Inno Setup 6.4.
     ///
-    /// This was removed from the Setup Header in Inno Setup 6.5.0 and is instead placed before the
-    /// Inno Stream.
+    /// From 6.5 it comes before the setup data instead. [`Inno::encryption_header`] returns it
+    /// wherever it is.
+    ///
+    /// [`Inno::encryption_header`]: crate::Inno::encryption_header
     #[must_use]
     #[inline]
     pub const fn encryption_header(&self) -> Option<&EncryptionHeader> {

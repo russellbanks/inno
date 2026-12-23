@@ -46,7 +46,16 @@ pub enum InnoError {
         error("File data is encrypted, and extracting it needs the `decrypt` feature")
     )]
     Encrypted,
-    #[error("The installer's setup data is encrypted, and a password is needed to read it")]
+    #[cfg_attr(
+        feature = "decrypt",
+        error("The installer's setup data is encrypted, and a password is needed to read it")
+    )]
+    #[cfg_attr(
+        not(feature = "decrypt"),
+        error(
+            "The installer's setup data is encrypted, and reading it needs the `decrypt` feature"
+        )
+    )]
     PasswordRequired,
     #[cfg(feature = "decrypt")]
     #[error("Incorrect password")]

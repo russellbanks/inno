@@ -20,7 +20,7 @@ mod with_decrypt {
     use zeroize::Zeroizing;
 
     use crate::{
-        InnoInner,
+        InnoInner, MAX_KDF_ITERATIONS,
         encryption::{Arc4, Cipher, EncryptionHeader, EncryptionNonce, EncryptionUse},
         entry::Checksum,
         error::{HeaderStream, InnoError, InnoResult},
@@ -156,14 +156,17 @@ mod with_decrypt {
             password: &str,
             encryption_header: &EncryptionHeader,
         ) -> InnoResult<Self> {
-            // Inno Setup stores the count as a signed 32-bit integer.
+            // The compiler accepts 1 to 2,147,483,647.
             let iterations = encryption_header.kdf_iterations();
-            if iterations == 0 || iterations > i32::MAX as u32 {
+            if iterations == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("invalid key derivation iteration count {iterations}"),
+                    "an installer cannot ask for zero key derivation iterations",
                 )
                 .into());
+            }
+            if iterations > MAX_KDF_ITERATIONS {
+                return Err(InnoError::TooManyKdfIterations(iterations));
             }
 
             let password = encode_password(password, UTF_16LE);
@@ -347,13 +350,37 @@ mod with_decrypt {
         use zeroize::Zeroizing;
 
         use super::{DecryptionKey, SpecialContext, encode_password, legacy_password_matches};
-        use crate::{encryption::EncryptionNonce, entry::Checksum};
+        use crate::{
+            encryption::{EncryptionHeader, EncryptionNonce},
+            entry::Checksum,
+            error::InnoError,
+        };
 
         fn key(base_nonce: EncryptionNonce) -> DecryptionKey {
             DecryptionKey::XChaCha20 {
                 key: Zeroizing::new([7; 32]),
                 base_nonce,
             }
+        }
+
+        #[test]
+        fn an_iteration_count_past_the_limit_is_refused_before_deriving() {
+            let encryption_header = EncryptionHeader {
+                kdf_iterations: i32::MAX as u32,
+                ..EncryptionHeader::default()
+            };
+            let result = DecryptionKey::for_full_encryption("password", &encryption_header);
+            assert!(matches!(
+                result,
+                Err(InnoError::TooManyKdfIterations(count)) if count == i32::MAX as u32
+            ));
+        }
+
+        #[test]
+        fn an_iteration_count_of_zero_is_corrupt() {
+            let result =
+                DecryptionKey::for_full_encryption("password", &EncryptionHeader::default());
+            assert!(matches!(result, Err(InnoError::Io(_))));
         }
 
         #[test]

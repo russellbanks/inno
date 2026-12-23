@@ -21,8 +21,11 @@ pub struct Args {
     #[arg(short, long, value_name = "REGEX", requires = "extract")]
     filter: Option<Regex>,
 
-    /// The installer's password, to read setup data or extract files that it encrypts
-    #[arg(short, long)]
+    /// The installer's password, to read setup data or extract files that it encrypts.
+    ///
+    /// Other users can see a password given here in the list of running processes, and it is
+    /// saved in shell history. Setting INNEX_PASSWORD instead avoids both.
+    #[arg(short, long, env = "INNEX_PASSWORD", hide_env_values = true)]
     password: Option<String>,
 }
 
@@ -101,6 +104,22 @@ mod tests {
             .unwrap();
             assert_eq!(args.into_parts().1.as_deref(), Some("secret"));
         }
+    }
+
+    #[test]
+    fn the_password_can_come_from_the_environment_and_is_never_shown() {
+        // Setting the variable here would race the other tests, and needs
+        // `unsafe` in this edition, so the definition is checked instead.
+        let command = Args::command();
+        let password = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "password")
+            .unwrap();
+        assert_eq!(
+            password.get_env(),
+            Some(std::ffi::OsStr::new("INNEX_PASSWORD"))
+        );
+        assert!(password.is_hide_env_values_set());
     }
 
     #[test]

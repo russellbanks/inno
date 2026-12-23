@@ -893,6 +893,11 @@ impl Header {
             .map(PascalString::as_str)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_seven_zip_library_name(&mut self, name: &str) {
+        self.seven_zip_library_name = Some(name.into());
+    }
+
     /// Returns whether to use the previous app directory.
     #[doc(alias = "UsePreviousAppDir")]
     #[must_use]

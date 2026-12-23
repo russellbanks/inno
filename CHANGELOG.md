@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installers whose header specifies BZip2 and the per-file `BZIPPED` flag used before 4.0.1.
   Decoding uses the `bzip2` crate's pure-Rust libbzip2 port, so it does not need a C toolchain.
   ([#226])
+- `Wizard::seven_zip_dll`, the 7-Zip library that installers from Inno Setup 6.5 bundle when the
+  script sets `ArchiveExtraction`. ([#251])
 
 ### Changed
 
@@ -47,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.bin` slices written by Inno Setup 6.5.2 and later, which begin `idskb32` and record a 64-bit
   size, are now read. Previously, extracting from them failed with "does not begin like a slice of
   an installer". ([#248])
+- Installers from Inno Setup 6.5 and later that set `ArchiveExtraction` to `enhanced`,
+  `enhanced/nopassword` or `full` can now be read. Previously, they failed with "Unexpected data at
+  end of primary Inno header stream", because the 7-Zip library bundled at its end was not read.
+  ([#251])
 
 ### Security
 
@@ -61,3 +67,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#240]: https://github.com/russellbanks/inno/pull/240
 [#242]: https://github.com/russellbanks/inno/pull/242
 [#248]: https://github.com/russellbanks/inno/pull/248
+[#251]: https://github.com/russellbanks/inno/pull/251

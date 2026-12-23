@@ -191,6 +191,18 @@ pub use zerocopy;
 /// changes have not yet been implemented into this library.
 pub const MAX_SUPPORTED_VERSION: InnoVersion = InnoVersion::new(7, 1, u8::MAX, u8::MAX);
 
+/// The most PBKDF2 iterations a password is put through before decrypting an installer from Inno
+/// Setup 6.4 or later.
+///
+/// The count comes from the installer, and Inno Setup accepts up to 2,147,483,647, so without a
+/// limit a crafted installer could make [`Inno::with_password`] run for many minutes. The default
+/// is 220,000 (200,000 in 6.4), and Setup itself runs the same derivation each time it starts, so
+/// a real installer anywhere near this limit would make its own users wait several seconds before
+/// seeing anything. An installer that asks for more fails with
+/// [`InnoError::TooManyKdfIterations`].
+#[cfg(feature = "decrypt")]
+pub const MAX_KDF_ITERATIONS: u32 = 10_000_000;
+
 #[derive(Debug)]
 pub struct InnoInner {
     pub setup_loader: SetupLoader,
@@ -648,13 +660,16 @@ impl<R: Read + Seek> Inno<R> {
     /// the installer records a way to check it.
     ///
     /// Inno Setup 6.4 and later derive the key with PBKDF2, at the iteration
-    /// count the installer sets, which can take a noticeable fraction of a
-    /// second.
+    /// count the installer sets, which takes a noticeable fraction of a
+    /// second at the default count. Counts above [`MAX_KDF_ITERATIONS`] are
+    /// refused rather than run.
     ///
     /// # Errors
     ///
-    /// Returns an error if `reader` is not an Inno Setup installer, or
-    /// [`InnoError::IncorrectPassword`] if the password is wrong.
+    /// Returns an error if `reader` is not an Inno Setup installer,
+    /// [`InnoError::IncorrectPassword`] if the password is wrong, or
+    /// [`InnoError::TooManyKdfIterations`] if deriving the key would take
+    /// unreasonably long.
     #[cfg(feature = "decrypt")]
     pub fn with_password(reader: R, password: &str) -> InnoResult<Self> {
         Self::read(reader, Some(password))

@@ -6,7 +6,13 @@ use super::{InnoVersion, MAX_SUPPORTED_VERSION, entry::checksum::ChecksumMismatc
 
 pub type InnoResult<T> = Result<T, InnoError>;
 
+/// An error reading an Inno Setup installer.
+///
+/// New variants may be added in any release, and some exist only with certain features, so a
+/// `match` must include a wildcard arm. Without one, enabling a feature anywhere in a dependency
+/// graph could break a crate that does not use it.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum InnoError {
     #[error("File is not an Inno installer")]
     NotInnoFile,
@@ -45,6 +51,13 @@ pub enum InnoError {
     #[cfg(feature = "decrypt")]
     #[error("Incorrect password")]
     IncorrectPassword,
+    #[cfg(feature = "decrypt")]
+    #[error(
+        "The installer asks for {0} key derivation iterations, more than the {max} this crate \
+         allows",
+        max = crate::MAX_KDF_ITERATIONS
+    )]
+    TooManyKdfIterations(u32),
     #[cfg(feature = "extract")]
     #[error(
         "Invalid data chunk magic: expected {magic}, got {0:02X?}",

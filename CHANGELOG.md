@@ -26,10 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `extract`, encrypted files are decrypted as they are read: ARC4 with an MD5 or SHA-1 key from
   Inno Setup 4.2.2 to 6.3, and XChaCha20 with a PBKDF2-SHA256 key from 6.4. Installers from 6.5
   built with `Encryption=full` encrypt their setup data too, and can be read only with the password.
-  ([#249])
+  An installer that asks for more than `MAX_KDF_ITERATIONS` (10,000,000) PBKDF2 iterations fails
+  with `InnoError::TooManyKdfIterations` rather than tying up the CPU. ([#249])
 - `Header::password_hash` and `Header::password_salt`, which installers before 6.4 check a password
   against. ([#249])
-- `innex --password`, for installers that encrypt their setup data or files. ([#249])
+- `innex --password`, for installers that encrypt their setup data or files. The password can also
+  come from the `INNEX_PASSWORD` environment variable, which keeps it out of process listings and
+  shell history. ([#249])
 
 ### Changed
 
@@ -41,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `Compression` now defaults to `Stored`. Headers from 4.1.5 to 4.2.5 with an
   unrecognised compression byte now fail with `InvalidData`, as 4.2.6 and later already did.
   ([#226])
+- **Breaking:** `InnoError` is now `#[non_exhaustive]`, so a `match` on it needs a wildcard arm.
+  Some of its variants exist only with certain features, so without this, enabling a feature
+  anywhere in a dependency graph could break a crate with an exhaustive `match`. ([#249])
 - **Breaking:** `InnoError` has new variants: `PasswordRequired`, returned by `Inno::new` for an
   installer that encrypts its setup data, and, with `decrypt`, `IncorrectPassword`.
   `InnoError::Encrypted` now means that an encrypted file was read without a password, or without

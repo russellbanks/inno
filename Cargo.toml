@@ -23,7 +23,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 anstream = "1.0.0"
 anyhow = "1.0.100"
-clap = { version = "4.5.60", features = ["derive"] }
+clap = { version = "4.5.60", features = ["derive", "env"] }
 crossterm = "0.29.0"
 indicatif = "0.18"
 inno = { version = "0.7.6", path = "core", features = ["chrono", "decrypt", "extract"] }

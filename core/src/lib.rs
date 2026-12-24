@@ -780,7 +780,12 @@ impl<R: Read + Seek> Inno<R> {
     ///
     /// If you do not need every file, use [`filtered_files`].
     ///
+    /// Each file is read into memory whole, and an installer can hold files
+    /// that decompress to more than the memory there is. To read installers you
+    /// do not trust, use [`streaming_files`], which does not hold whole files.
+    ///
     /// [`filtered_files`]: Self::filtered_files
+    /// [`streaming_files`]: Self::streaming_files
     #[cfg(feature = "extract")]
     pub fn files(&mut self) -> FilesIterator<'_, R> {
         FilesIterator::new(self)
@@ -791,8 +796,12 @@ impl<R: Read + Seek> Inno<R> {
     /// This is more performant than a [`Filter`] on [`files`] since files that
     /// do not match are not attempted to be read and decompressed.
     ///
+    /// Each file is read into memory whole, as with [`files`]. To read
+    /// installers you do not trust, use [`streaming_files`].
+    ///
     /// [`Filter`]: std::iter::Filter
     /// [`files`]: Self::files
+    /// [`streaming_files`]: Self::streaming_files
     #[cfg(feature = "extract")]
     pub fn filtered_files<P>(&mut self, predicate: P) -> FilteredFilesIterator<'_, R>
     where
@@ -804,9 +813,15 @@ impl<R: Read + Seek> Inno<R> {
     /// Returns an iterator over matching files, reading each one as a stream.
     ///
     /// Unlike [`filtered_files`], which yields each file's bytes as a `Vec`,
-    /// this holds nothing larger than a fixed buffer. It is not an
-    /// [`Iterator`]: the [`FileReader`] it yields borrows the iterator, so
-    /// only one can exist at a time, which no `Iterator` can express.
+    /// this does not hold whole files. It is not an [`Iterator`]: the
+    /// [`FileReader`] it yields borrows the iterator, so only one can exist at
+    /// a time, which no `Iterator` can express.
+    ///
+    /// Its buffers are a fixed size, except the window an LZMA chunk is
+    /// decoded through. That grows with the output up to the dictionary size
+    /// in the chunk's header, which an installer can set as high as 4 GiB. If
+    /// the window cannot grow, reading fails with an error rather than
+    /// aborting.
     ///
     /// The checksum is verified as the bytes are read, so a mismatch is only
     /// reported at the end, once the caller already has them. Use

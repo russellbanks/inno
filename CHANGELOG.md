@@ -67,6 +67,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   setup loader table that gives a negative header or data offset is now refused, so `Inno::new`
   fails with `NotInnoFile`; a negative header offset used to be read as its absolute value. A
   chunk offset that overflows when added to the data offset is now an `InvalidData` error. ([#252])
+- A crafted installer can no longer abort the process through `files` or `filtered_files` by
+  claiming a file size that its data does not back. These iterators set aside memory for a file's
+  whole claimed size before reading any of it, and an allocation that fails aborts the process.
+  They now set aside at most 16 MiB before any of a file has arrived. After that they grow the
+  buffer as the data arrives, to no more than twice what has come, and stop at the claimed size
+  unless the data goes past it. A file of the size it claims still fits exactly, though growing its
+  buffer can briefly need about one and a half times its size. If the buffer cannot grow, reading
+  that file fails with an `OutOfMemory` error. Both still hold each whole file in memory, so a file
+  that really is that large can still exhaust it; `streaming_files` does not hold whole files.
+  ([#255])
 
 [Unreleased]: https://github.com/russellbanks/inno/compare/v0.7.6...HEAD
 [#223]: https://github.com/russellbanks/inno/pull/223
@@ -78,3 +88,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#251]: https://github.com/russellbanks/inno/pull/251
 [#252]: https://github.com/russellbanks/inno/pull/252
 [#253]: https://github.com/russellbanks/inno/pull/253
+[#255]: https://github.com/russellbanks/inno/pull/255

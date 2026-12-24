@@ -116,7 +116,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
     /// for the decompressed chunk, so that a [`FileReader`] can be exercised
     /// without an installer to open.
     #[cfg(test)]
-    fn over(reader: &'reader mut R) -> Self {
+    pub(super) fn over(reader: &'reader mut R) -> Self {
         Self {
             reader: FilesReader::Source(Some(Source::Embedded(Embedded::new(reader, 0)))),
             entries: VecDeque::new(),
@@ -126,6 +126,12 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
             block_start: 0,
             block_end: 0,
         }
+    }
+
+    /// Queues `entry` to be read after those already queued.
+    #[cfg(test)]
+    pub(super) fn push(&mut self, entry: ExtractEntry) {
+        self.entries.push_back(entry);
     }
 
     /// Returns the number of entries still to be yielded.

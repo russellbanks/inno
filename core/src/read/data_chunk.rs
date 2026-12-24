@@ -1,11 +1,11 @@
 use std::{
     fmt,
-    io::{self, Error, ErrorKind, Read, Take},
+    io::{self, Chain, Cursor, Error, ErrorKind, Read, Take},
 };
 
 use bzip2::read::BzDecoder;
 use flate2::read::ZlibDecoder;
-use lzma_rust2::{Lzma2Reader, LzmaReader};
+use lzma_rust2::{DICT_SIZE_MAX, Lzma2Reader, LzmaReader};
 use zerocopy::{KnownLayout, TryFromBytes};
 
 use crate::{
@@ -59,8 +59,54 @@ pub enum DataChunkReader<R: Read> {
     Stored(Take<R>),
     Zlib(ZlibDecoder<Take<R>>),
     Bzip2(BzDecoder<Take<R>>),
-    Lzma1(Box<LzmaReader<Take<R>>>),
+    Lzma1(Box<LzmaReader<Lzma1Bytes<R>>>),
     Lzma2(Box<Lzma2Reader<Take<R>>>),
+}
+
+/// An LZMA1 chunk's compressed bytes, with the range coder's first bytes put
+/// back in front after [`read_lzma1_start`] has checked them.
+type Lzma1Bytes<R> = Chain<Cursor<[u8; RANGE_CODER_INIT]>, Take<R>>;
+
+/// The bytes the range coder reads when an LZMA1 decoder starts: a zero, then
+/// the first 32 bits of code.
+const RANGE_CODER_INIT: usize = 5;
+
+/// The largest LZMA1 properties byte: `(pb * 5 + lp) * 9 + lc` with `pb` and
+/// `lp` at most 4 and `lc` at most 8.
+const LZMA1_PROPS_MAX: u8 = (4 * 5 + 4) * 9 + 8;
+
+/// Reads the LZMA1 stream header and the range coder's first bytes, and checks
+/// everything that [`LzmaReader::new_with_props`] would refuse.
+///
+/// That refusal drops the reader it was given, and the source with it, so
+/// checking first is what lets a corrupt LZMA1 chunk give the source back.
+fn read_lzma1_start<R: Read>(
+    reader: &mut R,
+) -> io::Result<(LzmaStreamHeader, [u8; RANGE_CODER_INIT])> {
+    let header = reader.read_t::<LzmaStreamHeader>()?;
+    if header.props() > LZMA1_PROPS_MAX {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "invalid LZMA properties",
+        ));
+    }
+    if header.dictionary_size() > DICT_SIZE_MAX {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "invalid LZMA dictionary size",
+        ));
+    }
+
+    let mut range_coder = [0; RANGE_CODER_INIT];
+    reader.read_exact(&mut range_coder)?;
+    if range_coder[0] != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "the LZMA stream does not start with a zero byte",
+        ));
+    }
+
+    Ok((header, range_coder))
 }
 
 /// Read a 1-byte LZMA2 properties header and decode it into a raw dictionary
@@ -97,9 +143,7 @@ impl<R: DataSource> DataChunkReader<R> {
     /// sets up the appropriate decompression.
     ///
     /// The source is taken from `source` only once the chunk has opened, so
-    /// that after an error it is still there to open the next chunk with. The
-    /// one exception is an LZMA1 stream that ends before its decoder can
-    /// start, which takes the source with it and leaves `source` empty.
+    /// that after an error it is still there to open the next chunk with.
     pub fn new(source: &mut Option<R>, chunk: &Chunk) -> InnoResult<Self> {
         let reader = source.as_mut().ok_or_else(source_lost)?;
 
@@ -125,17 +169,16 @@ impl<R: DataSource> DataChunkReader<R> {
             Compression::Zlib => Ok(Self::Zlib(ZlibDecoder::new(chunk_reader))),
             Compression::BZip2 => Ok(Self::Bzip2(BzDecoder::new(chunk_reader))),
             Compression::LZMA1 => {
-                let header = match chunk_reader.read_t::<LzmaStreamHeader>() {
-                    Ok(header) => header,
+                let (header, range_coder) = match read_lzma1_start(&mut chunk_reader) {
+                    Ok(start) => start,
                     Err(error) => {
                         *source = Some(chunk_reader.into_inner());
                         return Err(error.into());
                     }
                 };
-                // Reads the first bytes of the stream, and drops the reader
-                // if that fails.
+                // Everything this could fail on has been checked above.
                 let lzma = LzmaReader::new_with_props(
-                    chunk_reader,
+                    Cursor::new(range_coder).chain(chunk_reader),
                     u64::MAX,
                     header.props(),
                     header.dictionary_size(),
@@ -170,7 +213,7 @@ impl<R: DataSource> DataChunkReader<R> {
             Self::Stored(reader) => reader,
             Self::Zlib(reader) => reader.get_ref(),
             Self::Bzip2(reader) => reader.get_ref(),
-            Self::Lzma1(reader) => reader.inner(),
+            Self::Lzma1(reader) => reader.inner().get_ref().1,
             Self::Lzma2(reader) => reader.inner(),
         }
     }
@@ -184,7 +227,7 @@ impl<R: DataSource> DataChunkReader<R> {
             Self::Stored(reader) => reader,
             Self::Zlib(reader) => reader.get_mut(),
             Self::Bzip2(reader) => reader.get_mut(),
-            Self::Lzma1(reader) => reader.inner_mut(),
+            Self::Lzma1(reader) => reader.inner_mut().get_mut().1,
             Self::Lzma2(reader) => reader.inner_mut(),
         }
     }
@@ -196,7 +239,7 @@ impl<R: DataSource> DataChunkReader<R> {
             Self::Stored(reader) => reader,
             Self::Zlib(reader) => reader.into_inner(),
             Self::Bzip2(reader) => reader.into_inner(),
-            Self::Lzma1(reader) => reader.into_inner(),
+            Self::Lzma1(reader) => reader.into_inner().into_inner().1,
             Self::Lzma2(reader) => reader.into_inner(),
         }
     }
@@ -219,6 +262,7 @@ mod tests {
     use std::io::{Cursor, Read};
 
     use bzip2::read::BzEncoder;
+    use rstest::rstest;
 
     use super::DataChunkReader;
     use crate::{
@@ -287,5 +331,70 @@ mod tests {
             out.len(),
             payload.len()
         );
+    }
+
+    /// `hello, lzma`, as liblzma compresses it to raw LZMA1 with a 4 KiB
+    /// dictionary and `lc=3 lp=0 pb=2`, which is properties byte `0x5d`.
+    const LZMA1_HELLO: [u8; 21] = [
+        0x00, 0x34, 0x19, 0x49, 0xee, 0x8d, 0xef, 0x8c, 0x6a, 0x57, 0x93, 0xf0, 0xc5, 0x53, 0xd9,
+        0x65, 0xff, 0xfd, 0x9b, 0xa0, 0x00,
+    ];
+
+    /// The LZMA1 stream header for [`LZMA1_HELLO`].
+    const LZMA1_HEADER: [u8; 5] = [0x5d, 0x00, 0x10, 0x00, 0x00];
+
+    /// Lays out an LZMA1 data chunk holding `stream`, which starts with its
+    /// stream header.
+    fn lzma1_chunk(stream: &[u8]) -> (Vec<u8>, Chunk) {
+        let chunk = Chunk {
+            original_size: stream.len() as u64,
+            compression: Compression::LZMA1,
+            ..Chunk::default()
+        };
+
+        let mut data = b"zlb\x1a".to_vec();
+        data.extend_from_slice(stream);
+        (data, chunk)
+    }
+
+    #[test]
+    fn an_lzma1_chunk_decodes_to_its_payload() {
+        let (data, chunk) = lzma1_chunk(&[&LZMA1_HEADER[..], &LZMA1_HELLO].concat());
+
+        let mut reader =
+            DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), &chunk).unwrap();
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"hello, lzma");
+    }
+
+    #[rstest]
+    #[case::properties_out_of_range([&[0xe1][..], &LZMA1_HEADER[1..], &LZMA1_HELLO].concat())]
+    #[case::dictionary_too_large(
+        [&[0x5d, 0xff, 0xff, 0xff, 0xff][..], &LZMA1_HELLO].concat()
+    )]
+    #[case::range_coder_not_starting_with_zero(
+        [&LZMA1_HEADER[..], &[0x01], &LZMA1_HELLO[1..]].concat()
+    )]
+    #[case::stream_cut_short([&LZMA1_HEADER[..], &LZMA1_HELLO[..2]].concat())]
+    fn a_corrupt_lzma1_chunk_leaves_the_source_for_the_next_chunk(#[case] stream: Vec<u8>) {
+        let (mut data, corrupt) = lzma1_chunk(&stream);
+        let stored = Chunk {
+            start_offset: data.len() as u64,
+            original_size: 5,
+            ..Chunk::default()
+        };
+        data.extend_from_slice(b"zlb\x1ahello");
+
+        let mut source = Some(Embedded::new(Cursor::new(data), 0));
+        assert!(DataChunkReader::new(&mut source, &corrupt).is_err());
+        assert!(source.is_some(), "the source went with the corrupt chunk");
+
+        let mut out = Vec::new();
+        DataChunkReader::new(&mut source, &stored)
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, b"hello");
     }
 }

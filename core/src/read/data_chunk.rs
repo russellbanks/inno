@@ -81,13 +81,28 @@ fn read_lzma2_dict_size<R: Read>(reader: &mut R) -> io::Result<u32> {
     })
 }
 
+/// Returns the error for a source that an earlier failure took with it.
+pub fn source_lost() -> Error {
+    Error::other(
+        "the installer's data can no longer be read, because opening an earlier chunk failed \
+         part way",
+    )
+}
+
 impl<R: DataSource> DataChunkReader<R> {
     /// Open a data chunk for reading.
     ///
     /// Positions the source at the chunk, which is `chunk.start_offset()`
     /// into the slice the chunk begins in, validates the chunk magic, and
     /// sets up the appropriate decompression.
-    pub fn new(mut reader: R, chunk: &Chunk) -> InnoResult<Self> {
+    ///
+    /// The source is taken from `source` only once the chunk has opened, so
+    /// that after an error it is still there to open the next chunk with. The
+    /// one exception is an LZMA1 stream that ends before its decoder can
+    /// start, which takes the source with it and leaves `source` empty.
+    pub fn new(source: &mut Option<R>, chunk: &Chunk) -> InnoResult<Self> {
+        let reader = source.as_mut().ok_or_else(source_lost)?;
+
         if chunk.is_encrypted() {
             // We can't read encrypted chunks
             return Err(InnoError::Encrypted);
@@ -97,17 +112,28 @@ impl<R: DataSource> DataChunkReader<R> {
         reader.seek_to(chunk.first_slice(), chunk.start_offset())?;
 
         // Read and validate the magic
-        ZlibID::try_read_from_io(&mut reader)?;
+        ZlibID::try_read_from_io(&mut *reader)?;
 
         // Limit reads to the compressed chunk size
-        let mut chunk_reader = reader.take(chunk.original_size());
+        let mut chunk_reader = source
+            .take()
+            .unwrap_or_else(|| unreachable!())
+            .take(chunk.original_size());
 
         match chunk.compression() {
             Compression::Stored => Ok(Self::Stored(chunk_reader)),
             Compression::Zlib => Ok(Self::Zlib(ZlibDecoder::new(chunk_reader))),
             Compression::BZip2 => Ok(Self::Bzip2(BzDecoder::new(chunk_reader))),
             Compression::LZMA1 => {
-                let header = chunk_reader.read_t::<LzmaStreamHeader>()?;
+                let header = match chunk_reader.read_t::<LzmaStreamHeader>() {
+                    Ok(header) => header,
+                    Err(error) => {
+                        *source = Some(chunk_reader.into_inner());
+                        return Err(error.into());
+                    }
+                };
+                // Reads the first bytes of the stream, and drops the reader
+                // if that fails.
                 let lzma = LzmaReader::new_with_props(
                     chunk_reader,
                     u64::MAX,
@@ -119,7 +145,13 @@ impl<R: DataSource> DataChunkReader<R> {
                 Ok(Self::Lzma1(Box::new(lzma)))
             }
             Compression::LZMA2 => {
-                let dict_size = read_lzma2_dict_size(&mut chunk_reader)?;
+                let dict_size = match read_lzma2_dict_size(&mut chunk_reader) {
+                    Ok(dict_size) => dict_size,
+                    Err(error) => {
+                        *source = Some(chunk_reader.into_inner());
+                        return Err(error.into());
+                    }
+                };
                 Ok(Self::Lzma2(Box::new(Lzma2Reader::new(
                     chunk_reader,
                     dict_size,
@@ -227,7 +259,8 @@ mod tests {
         let payload = payload();
         let (data, chunk) = bzip2_chunk(&payload, &[]);
 
-        let mut reader = DataChunkReader::new(Embedded::new(Cursor::new(data), 0), &chunk).unwrap();
+        let mut reader =
+            DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), &chunk).unwrap();
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
         assert!(
@@ -244,7 +277,8 @@ mod tests {
         let payload = payload();
         let (data, chunk) = bzip2_chunk(&payload, b"zlb and whatever comes next");
 
-        let mut reader = DataChunkReader::new(Embedded::new(Cursor::new(data), 0), &chunk).unwrap();
+        let mut reader =
+            DataChunkReader::new(&mut Some(Embedded::new(Cursor::new(data), 0)), &chunk).unwrap();
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
         assert!(

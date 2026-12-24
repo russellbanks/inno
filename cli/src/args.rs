@@ -1,7 +1,11 @@
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
-use clap::{CommandFactory, FromArgMatches, Parser, parser::ValueSource};
+use anstream::eprintln;
+use clap::Parser;
 use regex::Regex;
+
+/// The environment variable that can hold the password instead of `--password`.
+pub const PASSWORD_VARIABLE: &str = "INNEX_PASSWORD";
 
 #[derive(Debug, Parser)]
 #[command(version)]
@@ -23,11 +27,12 @@ pub struct Args {
 
     /// The installer's password, to read setup data or extract files that it encrypts.
     ///
-    /// Other users can see a password given here in the list of running processes, which
-    /// INNEX_PASSWORD avoids. A password from INNEX_PASSWORD is used only for installers that
-    /// need one, and a wrong one is reported without stopping innex. Give a password that
-    /// starts with `-` as `--password=-secret`.
-    #[arg(short, long, env = "INNEX_PASSWORD", hide_env_values = true)]
+    /// Other users can see a password given here in the list of running processes. To avoid
+    /// that, put it in INNEX_PASSWORD instead, which is read when --password is not given. A
+    /// password from INNEX_PASSWORD is used only for installers that need one. If it is wrong for
+    /// an installer that can be read without it, innex says so and carries on. Give a password
+    /// that starts with `-` as `--password=-secret`.
+    #[arg(short, long)]
     password: Option<String>,
 
     /// Whether `password` came from INNEX_PASSWORD rather than the command line.
@@ -59,22 +64,27 @@ pub enum Command {
 }
 
 impl Args {
-    /// Parses the command line, as [`Parser::parse`] does, also noting where the password came
-    /// from. Exits with clap's message if the arguments are invalid.
+    /// Parses the command line, as [`Parser::parse`] does, and takes the password from
+    /// [`PASSWORD_VARIABLE`] if it was not given. Exits with clap's message if the arguments are
+    /// invalid.
     #[must_use]
     pub fn read() -> Self {
-        Self::read_from(std::env::args_os()).unwrap_or_else(|error| error.exit())
+        let environment = environment_password(std::env::var_os(PASSWORD_VARIABLE));
+        Self::read_from(std::env::args_os(), environment).unwrap_or_else(|error| error.exit())
     }
 
-    fn read_from<I, T>(arguments: I) -> clap::error::Result<Self>
+    fn read_from<I, T>(arguments: I, environment: Option<String>) -> clap::error::Result<Self>
     where
         I: IntoIterator<Item = T>,
-        T: Into<std::ffi::OsString> + Clone,
+        T: Into<OsString> + Clone,
     {
-        let matches = Self::command().try_get_matches_from(arguments)?;
-        let mut args = Self::from_arg_matches(&matches)?;
-        args.password_from_environment =
-            matches.value_source("password") == Some(ValueSource::EnvVariable);
+        let mut args = Self::try_parse_from(arguments)?;
+        if args.password.is_none()
+            && let Some(password) = environment
+        {
+            args.password = Some(password);
+            args.password_from_environment = true;
+        }
         Ok(args)
     }
 
@@ -103,23 +113,45 @@ impl Args {
     }
 }
 
+/// Decodes the value of [`PASSWORD_VARIABLE`].
+///
+/// One that is not valid Unicode is not used, with a warning, rather than stopping innex, since it
+/// may have been left there for some other installer.
+fn environment_password(value: Option<OsString>) -> Option<String> {
+    value?
+        .into_string()
+        .inspect_err(|_| {
+            eprintln!("Warning: not using {PASSWORD_VARIABLE}, because it is not valid Unicode");
+        })
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
     use clap::{CommandFactory, error::ErrorKind};
 
-    use super::{Args, Command, Password};
+    use super::{Args, Command, Password, environment_password};
 
     fn parse(args: &[&str]) -> Result<Command, ErrorKind> {
-        Args::read_from(["innex", "setup.exe"].iter().chain(args))
+        Args::read_from(["innex", "setup.exe"].iter().chain(args), None)
             .map(|args| args.into_parts().2)
             .map_err(|error| error.kind())
     }
 
+    fn password_with(args: &[&str], environment: Option<&str>) -> Option<Password> {
+        Args::read_from(
+            ["innex", "setup.exe"].iter().chain(args),
+            environment.map(str::to_owned),
+        )
+        .unwrap()
+        .into_parts()
+        .1
+    }
+
     fn password(args: &[&str]) -> Option<Password> {
-        Args::read_from(["innex", "setup.exe"].iter().chain(args))
-            .unwrap()
-            .into_parts()
-            .1
+        password_with(args, None)
     }
 
     #[test]
@@ -151,6 +183,7 @@ mod tests {
                 ["innex", "setup.exe", "--password", "secret"]
                     .iter()
                     .chain(mode),
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -180,19 +213,50 @@ mod tests {
     }
 
     #[test]
-    fn the_password_can_come_from_the_environment_and_is_never_shown() {
-        // Setting the variable here would race the other tests, and needs
-        // `unsafe` in this edition, so the definition is checked instead.
-        let command = Args::command();
-        let password = command
-            .get_arguments()
-            .find(|argument| argument.get_id() == "password")
-            .unwrap();
+    fn the_password_can_come_from_the_environment() {
         assert_eq!(
-            password.get_env(),
-            Some(std::ffi::OsStr::new("INNEX_PASSWORD"))
+            password_with(&[], Some("secret")),
+            Some(Password {
+                value: "secret".to_owned(),
+                from_environment: true,
+            })
         );
-        assert!(password.is_hide_env_values_set());
+        assert_eq!(password_with(&[], Some("")), None);
+    }
+
+    #[test]
+    fn a_password_on_the_command_line_wins_over_the_environment() {
+        assert_eq!(
+            password_with(&["-p", "given"], Some("left over")),
+            Some(Password {
+                value: "given".to_owned(),
+                from_environment: false,
+            })
+        );
+    }
+
+    #[test]
+    #[cfg(any(windows, unix))]
+    fn a_password_in_the_environment_that_is_not_unicode_is_not_used() {
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            // An unpaired surrogate.
+            OsString::from_wide(&[u16::from(b'p'), 0xD800])
+        };
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            // `pä` in Latin-1.
+            OsString::from_vec(vec![b'p', 0xE4])
+        };
+
+        assert_eq!(environment_password(Some(invalid)), None);
+        assert_eq!(
+            environment_password(Some(OsString::from("pä"))),
+            Some("pä".to_owned())
+        );
+        assert_eq!(environment_password(None), None);
     }
 
     #[test]

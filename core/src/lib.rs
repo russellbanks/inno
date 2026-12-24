@@ -196,10 +196,9 @@ pub const MAX_SUPPORTED_VERSION: InnoVersion = InnoVersion::new(7, 1, u8::MAX, u
 ///
 /// The count comes from the installer, and Inno Setup accepts up to 2,147,483,647, so without a
 /// limit a crafted installer could make [`Inno::with_password`] run for many minutes. The default
-/// is 220,000 (200,000 in 6.4), and Setup itself runs the same derivation each time it starts, so
-/// a real installer anywhere near this limit would make its own users wait several seconds before
-/// seeing anything. An installer that asks for more fails with
-/// [`InnoError::TooManyKdfIterations`].
+/// is 220,000 (200,000 in 6.4), and Setup runs the same derivation to check a password, so a real
+/// installer anywhere near this limit would make its own users wait several seconds after entering
+/// one. An installer that asks for more fails with [`InnoError::TooManyKdfIterations`].
 #[cfg(feature = "decrypt")]
 pub const MAX_KDF_ITERATIONS: u32 = 10_000_000;
 

@@ -32,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against. ([#249])
 - `innex --password`, for installers that encrypt their setup data or files. The password can also
   come from the `INNEX_PASSWORD` environment variable, which keeps it out of process listings. A
-  password from there is used only for installers that need one, and if it is wrong for an
-  installer that can be read without it, innex warns and carries on. ([#249])
+  password from there is used only for installers that need one. If it is not valid Unicode, or
+  is wrong for an installer that can be read without it, innex warns and carries on. ([#249])
 
 ### Changed
 

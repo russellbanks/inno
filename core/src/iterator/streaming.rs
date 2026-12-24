@@ -70,14 +70,18 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
 /// Opening the chunk again lets the entries after a failure recover from one
 /// that does not recur, such as a read that timed out. A fault in the data
 /// recurs, and the entries after it would each decode the chunk again up to
-/// it. So once a chunk that was opened again fails before it gets past where
-/// it failed before, it is taken as broken there. A read that does get past
-/// it shows the failure did not recur, and clears it.
+/// it. So once a chunk that was opened again fails in a read that asked for
+/// some of the bytes the earlier failed read asked for, it is taken as broken
+/// there. A failure before or past those bytes is a new one, and a read that
+/// gets past them shows the failure did not recur, and clears it.
+///
+/// No read asks for more than a [`BLOCK`], so these are close enough together
+/// that a failure elsewhere in the chunk is not mistaken for the same one.
 struct ChunkFailure {
     chunk: Chunk,
     /// Everything before this offset in the chunk had arrived.
     from: u64,
-    /// The failed read asked for everything up to this offset.
+    /// The failed read asked for everything from `from` up to this offset.
     to: u64,
     /// Set once the chunk has failed twice, with the second error.
     broken: Option<(io::ErrorKind, String)>,
@@ -226,25 +230,9 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         }
 
         if self.current_position < target_offset {
-            let mut skip = self
-                .reader
-                .by_ref()
-                .take(target_offset - self.current_position);
-            // `copy` stops without an error where the chunk ends.
-            let skipped = io::copy(&mut skip, &mut io::sink()).and_then(|_| {
-                if skip.limit() == 0 {
-                    Ok(())
-                } else {
-                    Err(io::ErrorKind::UnexpectedEof.into())
-                }
-            });
-            if let Err(err) = skipped {
-                let from = target_offset - skip.limit();
-                self.read_failed(from, target_offset, &err);
+            if let Err(err) = self.skip_to(target_offset) {
                 return Some(Err(err.into()));
             }
-
-            self.current_position = target_offset;
             self.read_succeeded();
         }
 
@@ -264,6 +252,32 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         };
 
         Some(Ok((entry, reader)))
+    }
+
+    /// Reads through the chunk up to `target`, a [`BLOCK`] at a time.
+    ///
+    /// `io::copy` would do, but it does not say how much the read that failed
+    /// asked for, which [`ChunkFailure`] needs.
+    fn skip_to(&mut self, target: u64) -> io::Result<()> {
+        while self.current_position < target {
+            let count = usize::try_from(target - self.current_position)
+                .map_or(BLOCK, |left| left.min(BLOCK));
+            let error = match self.reader.read(&mut self.block[..count]) {
+                Ok(0) => io::ErrorKind::UnexpectedEof.into(),
+                Ok(read) => {
+                    self.current_position += read as u64;
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => error,
+            };
+
+            let from = self.current_position;
+            self.read_failed(from, from + count as u64, &error);
+            return Err(error);
+        }
+
+        Ok(())
     }
 
     /// Fills `block` from `at` onwards with the next of the location, at most
@@ -305,12 +319,14 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
 
         self.failure = Some(match self.failure.take() {
             Some(earlier) if earlier.chunk == chunk && earlier.broken.is_some() => earlier,
-            Some(earlier) if earlier.chunk == chunk && from < earlier.to => ChunkFailure {
-                chunk,
-                from: from.max(earlier.from),
-                to,
-                broken: Some((error.kind(), error.to_string())),
-            },
+            Some(earlier) if earlier.chunk == chunk && from < earlier.to && earlier.from < to => {
+                ChunkFailure {
+                    chunk,
+                    from: from.max(earlier.from),
+                    to,
+                    broken: Some((error.kind(), error.to_string())),
+                }
+            }
             _ => ChunkFailure {
                 chunk,
                 from,
@@ -646,26 +662,47 @@ mod tests {
         assert_eq!(read_next(&mut files).unwrap(), b"lo");
     }
 
-    /// Fails the first read that starts at `fail_at` on each of the passes in
-    /// `failing`, counting a pass each time the chunk at the start is opened.
+    /// A stored chunk at the start of the data, which fails once on each pass
+    /// in `failures`, at the offset in the chunk paired with it. A pass is
+    /// counted each time the chunk is opened.
     struct FailsOnPasses {
-        inner: Cursor<&'static [u8]>,
-        fail_at: u64,
-        failing: &'static [usize],
+        inner: Cursor<Vec<u8>>,
+        failures: &'static [(usize, u64)],
         pass: usize,
         failed_this_pass: bool,
     }
 
-    impl Read for FailsOnPasses {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.inner.position() == self.fail_at
-                && !self.failed_this_pass
-                && self.failing.contains(&self.pass)
-            {
-                self.failed_this_pass = true;
-                return Err(io::ErrorKind::TimedOut.into());
+    impl FailsOnPasses {
+        fn new(contents: &[u8], failures: &'static [(usize, u64)]) -> Self {
+            let mut data = b"zlb\x1a".to_vec();
+            data.extend_from_slice(contents);
+            Self {
+                inner: Cursor::new(data),
+                failures,
+                pass: 0,
+                failed_this_pass: false,
             }
-            let len = buf.len().min(2);
+        }
+    }
+
+    impl Read for FailsOnPasses {
+        /// Stops a read where this pass fails, so that the next read fails.
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let mut len = buf.len();
+            if !self.failed_this_pass
+                && let Some(&(_, offset)) =
+                    self.failures.iter().find(|(pass, _)| *pass == self.pass)
+            {
+                let fail_at = offset + 4;
+                let position = self.inner.position();
+                if position == fail_at {
+                    self.failed_this_pass = true;
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                if position < fail_at {
+                    len = len.min(usize::try_from(fail_at - position).unwrap());
+                }
+            }
             self.inner.read(&mut buf[..len])
         }
     }
@@ -684,13 +721,7 @@ mod tests {
     #[test]
     fn a_failure_that_a_later_read_got_past_is_not_taken_as_a_repeat() {
         // Reading `hel` fails after `he` on the first and third passes.
-        let mut data = FailsOnPasses {
-            inner: Cursor::new(DATA),
-            fail_at: 6,
-            failing: &[1, 3],
-            pass: 0,
-            failed_this_pass: false,
-        };
+        let mut data = FailsOnPasses::new(&DATA[4..], &[(1, 2), (3, 2)]);
         let mut files = StreamingFiles::over(&mut data);
         queue(&mut files, stored_chunk(0), 0, 3);
         queue(&mut files, stored_chunk(0), 3, 2);
@@ -704,6 +735,70 @@ mod tests {
         assert!(read_next(&mut files).unwrap_err().contains("timed out"));
         // The second pass got past that place, so this is not a repeat.
         assert_eq!(read_next(&mut files).unwrap(), b"lo");
+    }
+
+    /// Bytes that do not repeat within a block, in a chunk of several blocks.
+    fn blocks() -> (Vec<u8>, Chunk) {
+        let contents = (0..200_000).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let chunk = Chunk {
+            original_size: contents.len() as u64,
+            ..Chunk::default()
+        };
+        (contents, chunk)
+    }
+
+    #[test]
+    fn a_failure_past_the_last_one_is_not_taken_as_a_repeat() {
+        let (contents, chunk) = blocks();
+        let mut data = FailsOnPasses::new(&contents, &[(1, 10_000), (2, 150_000)]);
+        let mut files = StreamingFiles::over(&mut data);
+        queue_from(&mut files, &contents, chunk, 190_000, 10);
+        queue_from(&mut files, &contents, chunk, 195_000, 10);
+        queue_from(&mut files, &contents, chunk, 196_000, 10);
+
+        // Skipping to the first file fails at 10,000.
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        // Skipping to the second gets past that, then fails at 150,000, which
+        // is still short of the first file.
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert_eq!(read_next(&mut files).unwrap(), contents[196_000..196_010]);
+    }
+
+    #[test]
+    fn a_failure_short_of_the_last_one_is_not_taken_as_a_repeat() {
+        let (contents, chunk) = blocks();
+        let mut data = FailsOnPasses::new(&contents, &[(1, 100_000), (2, 10_000)]);
+        let mut files = StreamingFiles::over(&mut data);
+        queue_from(&mut files, &contents, chunk, 190_000, 10);
+        queue_from(&mut files, &contents, chunk, 50_000, 10);
+        queue_from(&mut files, &contents, chunk, 190_000, 10);
+
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        // Fails at 10,000, before it gets near where the first pass failed.
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert_eq!(read_next(&mut files).unwrap(), contents[190_000..190_010]);
+    }
+
+    #[test]
+    fn a_fault_met_by_a_file_and_then_by_a_skip_is_taken_as_a_repeat() {
+        let (contents, chunk) = blocks();
+        // The data stops at 150,000, though the chunk says it holds 200,000.
+        let mut data = Cursor::new([&b"zlb\x1a"[..], &contents[..150_000]].concat());
+        let mut files = StreamingFiles::over(&mut data);
+        queue_from(&mut files, &contents, chunk, 140_000, 20_000);
+        queue_from(&mut files, &contents, chunk, 170_000, 10);
+        queue_from(&mut files, &contents, chunk, 180_000, 10);
+        queue_from(&mut files, &contents, chunk, 100_000, 10);
+
+        // Reading the first file fails part way through the block it asked
+        // for. Skipping to the second, a block at a time from the start of the
+        // chunk, then fails at the same place.
+        assert!(read_next(&mut files).is_err());
+        assert!(read_next(&mut files).is_err());
+
+        let error = read_next(&mut files).unwrap_err();
+        assert!(error.contains("past byte 150000"), "{error}");
+        assert_eq!(read_next(&mut files).unwrap(), contents[100_000..100_010]);
     }
 
     /// Counts the bytes read through it.

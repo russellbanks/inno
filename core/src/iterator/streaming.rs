@@ -71,7 +71,8 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
 /// that does not recur, such as a read that timed out. A fault in the data
 /// recurs, and the entries after it would each decode the chunk again up to
 /// it. So once a chunk that was opened again fails before it gets past where
-/// it failed before, it is taken as broken there.
+/// it failed before, it is taken as broken there. A read that does get past
+/// it shows the failure did not recur, and clears it.
 struct ChunkFailure {
     chunk: Chunk,
     /// Everything before this offset in the chunk had arrived.
@@ -244,6 +245,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
             }
 
             self.current_position = target_offset;
+            self.read_succeeded();
         }
 
         let filter = file.compression_filter();
@@ -277,8 +279,21 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         self.current_position += count as u64;
         self.block_start = 0;
         self.block_end = at + count;
+        self.read_succeeded();
 
         Ok(count)
+    }
+
+    /// Forgets a failure in the current chunk that reading has now got past,
+    /// so a later one there is not taken as the same fault.
+    fn read_succeeded(&mut self) {
+        if let Some(failure) = &self.failure
+            && failure.broken.is_none()
+            && self.chunk == Some(failure.chunk)
+            && self.current_position >= failure.to
+        {
+            self.failure = None;
+        }
     }
 
     /// Lets go of the chunk after reading somewhere from `from` to `to` in it
@@ -628,6 +643,66 @@ mod tests {
         queue(&mut files, stored_chunk(0), 3, 2);
 
         assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert_eq!(read_next(&mut files).unwrap(), b"lo");
+    }
+
+    /// Fails the first read that starts at `fail_at` on each of the passes in
+    /// `failing`, counting a pass each time the chunk at the start is opened.
+    struct FailsOnPasses {
+        inner: Cursor<&'static [u8]>,
+        fail_at: u64,
+        failing: &'static [usize],
+        pass: usize,
+        failed_this_pass: bool,
+    }
+
+    impl Read for FailsOnPasses {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.inner.position() == self.fail_at
+                && !self.failed_this_pass
+                && self.failing.contains(&self.pass)
+            {
+                self.failed_this_pass = true;
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let len = buf.len().min(2);
+            self.inner.read(&mut buf[..len])
+        }
+    }
+
+    impl Seek for FailsOnPasses {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            let position = self.inner.seek(pos)?;
+            if position == 0 {
+                self.pass += 1;
+                self.failed_this_pass = false;
+            }
+            Ok(position)
+        }
+    }
+
+    #[test]
+    fn a_failure_that_a_later_read_got_past_is_not_taken_as_a_repeat() {
+        // Reading `hel` fails after `he` on the first and third passes.
+        let mut data = FailsOnPasses {
+            inner: Cursor::new(DATA),
+            fail_at: 6,
+            failing: &[1, 3],
+            pass: 0,
+            failed_this_pass: false,
+        };
+        let mut files = StreamingFiles::over(&mut data);
+        queue(&mut files, stored_chunk(0), 0, 3);
+        queue(&mut files, stored_chunk(0), 3, 2);
+        queue(&mut files, stored_chunk(0), 0, 3);
+        queue(&mut files, stored_chunk(0), 3, 2);
+
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        // Reads past where the first pass failed.
+        assert_eq!(read_next(&mut files).unwrap(), b"lo");
+        // Goes back, so the chunk is opened again, and fails in the same place.
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        // The second pass got past that place, so this is not a repeat.
         assert_eq!(read_next(&mut files).unwrap(), b"lo");
     }
 

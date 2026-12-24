@@ -6,7 +6,13 @@ use super::{InnoVersion, MAX_SUPPORTED_VERSION, entry::checksum::ChecksumMismatc
 
 pub type InnoResult<T> = Result<T, InnoError>;
 
+/// An error reading an Inno Setup installer.
+///
+/// New variants may be added in any release, and some exist only with certain features, so a
+/// `match` must include a wildcard arm. Without one, enabling a feature anywhere in a dependency
+/// graph could break a crate that does not use it.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum InnoError {
     #[error("File is not an Inno installer")]
     NotInnoFile,
@@ -31,8 +37,36 @@ pub enum InnoError {
         inner: ChecksumMismatchError,
     },
     #[cfg(feature = "extract")]
-    #[error("Encrypted installers are not supported for extraction")]
+    #[cfg_attr(
+        feature = "decrypt",
+        error("File data is encrypted, and a password is needed to extract it")
+    )]
+    #[cfg_attr(
+        not(feature = "decrypt"),
+        error("File data is encrypted, and extracting it needs the `decrypt` feature")
+    )]
     Encrypted,
+    #[cfg_attr(
+        feature = "decrypt",
+        error("The installer's setup data is encrypted, and a password is needed to read it")
+    )]
+    #[cfg_attr(
+        not(feature = "decrypt"),
+        error(
+            "The installer's setup data is encrypted, and reading it needs the `decrypt` feature"
+        )
+    )]
+    PasswordRequired,
+    #[cfg(feature = "decrypt")]
+    #[error("Incorrect password")]
+    IncorrectPassword,
+    #[cfg(feature = "decrypt")]
+    #[error(
+        "The installer asks for {0} key derivation iterations, more than the {max} this crate \
+         allows",
+        max = crate::MAX_KDF_ITERATIONS
+    )]
+    TooManyKdfIterations(u32),
     #[cfg(feature = "extract")]
     #[error(
         "Invalid data chunk magic: expected {magic}, got {0:02X?}",

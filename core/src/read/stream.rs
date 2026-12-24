@@ -5,6 +5,7 @@ use zerocopy::LE;
 use crate::{
     InnoResult, ReadBytesExt,
     compression::Compression,
+    encryption::Cipher,
     entry::checksum::ChecksumMismatchError,
     error::{HeaderStream, InnoError},
     lzma_stream_header::LzmaStreamHeader,
@@ -23,10 +24,13 @@ pub struct InnoStreamReader<R: Read> {
 }
 
 impl<R: Read> InnoStreamReader<R> {
-    pub fn new(mut inner: R, version: InnoVersion) -> Result<Self> {
+    /// Opens the header stream at `inner`, decrypting its blocks with `cipher`
+    /// if the installer's setup data is encrypted. The stream's own header,
+    /// which gives its size and compression, is never encrypted.
+    pub fn new(mut inner: R, version: InnoVersion, cipher: Option<Cipher>) -> Result<Self> {
         let compression = Self::read_header(&mut inner, version)?;
 
-        let mut chunk_reader = InnoBlockReader::new(inner.take(compression.size()));
+        let mut chunk_reader = InnoBlockReader::new(inner.take(compression.size()), cipher);
 
         Ok(Self {
             inner: match compression {
@@ -94,15 +98,16 @@ impl<R: Read> InnoStreamReader<R> {
         Ok(compression)
     }
 
-    /// Consumes the stream reader and returns a new one.
-    pub fn reset(self) -> Result<Self> {
+    /// Consumes the stream reader and returns one for the stream that follows,
+    /// decrypted with `cipher` if there is one.
+    pub fn reset(self, cipher: Option<Cipher>) -> Result<Self> {
         let version = self.inno_version;
         let reader = self
             .into_inner() // Decoder<InnoBlockReader<Take<R>>>
             .into_inner() // InnoBlockReader<Take<R>>
             .into_inner() // Take<R>
             .into_inner(); // R
-        Self::new(reader, version)
+        Self::new(reader, version, cipher)
     }
 
     /// Gets a reference to the underlying reader.

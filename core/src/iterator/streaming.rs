@@ -75,8 +75,13 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
 /// recurs, and the entries after it would each decode the chunk again up to
 /// it. So once a chunk that was opened again fails in a read that asked for
 /// some of the bytes the earlier failed read asked for, it is taken as broken
-/// there. A failure before or past those bytes is a new one, and a read that
-/// gets past them shows the failure did not recur, and clears it.
+/// somewhere in the bytes both asked for. A failure before or past those bytes
+/// is a new one, and a read that gets past them shows the failure did not
+/// recur, and clears it.
+///
+/// A decoder drops what it had of a read that fails, so the fault can be
+/// anywhere in those bytes. An entry that ends past them fails at once. One
+/// that ends within them may end before the fault, so it is tried.
 ///
 /// No read asks for more than a [`BLOCK`], so these are close enough together
 /// that a failure elsewhere in the chunk is not mistaken for the same one.
@@ -93,6 +98,8 @@ struct ChunkFailure {
     /// Everything before this offset in the chunk had arrived.
     from: u64,
     /// The failed read asked for everything from `from` up to this offset.
+    /// Once the chunk is broken, these are where both failed reads asked for,
+    /// so the fault lies between them.
     to: u64,
     /// Set once the chunk has failed twice, with the second error.
     broken: Option<(io::ErrorKind, String)>,
@@ -103,13 +110,13 @@ impl ChunkFailure {
     /// `chunk` is that chunk.
     fn refuse(&self, chunk: &Chunk, end: u64) -> Option<io::Error> {
         let (kind, message) = self.broken.as_ref()?;
-        (self.chunk == *chunk && end > self.from).then(|| {
+        (self.chunk == *chunk && end >= self.to).then(|| {
             io::Error::new(
                 *kind,
                 format!(
-                    "the chunk this file is in could not be read past byte {} for the files \
-                     before it: {message}",
-                    self.from
+                    "the chunk this file is in breaks before byte {}, where reading the files \
+                     before it failed: {message}",
+                    self.to
                 ),
             )
         })
@@ -340,7 +347,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
                 ChunkFailure {
                     chunk,
                     from: from.max(earlier.from),
-                    to,
+                    to: to.min(earlier.to),
                     broken: Some((error.kind(), error.to_string())),
                 }
             }
@@ -684,7 +691,9 @@ mod tests {
     enum Fault {
         /// The source fails with this kind.
         Source(io::ErrorKind),
-        /// The data stops, so the chunk's reading finds it cut short.
+        /// The data stops, so the chunk's reading finds it cut short. The read
+        /// that reaches the offset gets nothing, as from a decoder, which drops
+        /// what it had of a read that fails.
         CutShort,
     }
 
@@ -714,7 +723,6 @@ mod tests {
     }
 
     impl Read for FailsOnPasses {
-        /// Stops a read where this pass fails, so that the next read fails.
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let mut len = buf.len();
             if !self.failed_this_pass
@@ -723,15 +731,21 @@ mod tests {
             {
                 let fail_at = offset + 4;
                 let position = self.inner.position();
-                if position == fail_at {
-                    self.failed_this_pass = true;
-                    return match self.fault {
-                        Fault::Source(kind) => Err(kind.into()),
-                        Fault::CutShort => Ok(0),
-                    };
-                }
-                if position < fail_at {
-                    len = len.min(usize::try_from(fail_at - position).unwrap());
+                let reaches = position + buf.len() as u64 > fail_at;
+                match self.fault {
+                    Fault::Source(kind) if position == fail_at => {
+                        self.failed_this_pass = true;
+                        return Err(kind.into());
+                    }
+                    // Stops short, so that the next read fails.
+                    Fault::Source(_) if position < fail_at => {
+                        len = len.min(usize::try_from(fail_at - position).unwrap());
+                    }
+                    Fault::CutShort if position <= fail_at && reaches => {
+                        self.failed_this_pass = true;
+                        return Ok(0);
+                    }
+                    _ => {}
                 }
             }
             self.inner.read(&mut buf[..len])
@@ -831,6 +845,38 @@ mod tests {
         assert_eq!(read_next(&mut files).unwrap(), contents[190_000..190_010]);
     }
 
+    /// A decoder drops what it had of a read that fails, so the failed reads
+    /// can start well before where the chunk breaks.
+    #[test]
+    fn a_file_that_ends_before_where_the_chunk_breaks_is_still_read() {
+        let (contents, chunk) = blocks();
+        // The chunk breaks at 150,000 every time it gets there.
+        let mut data = FailsOnPasses::new(
+            &contents,
+            Fault::CutShort,
+            &[(1, 150_000), (2, 150_000), (3, 150_000), (4, 150_000)],
+        );
+        let mut files = StreamingFiles::over(&mut data);
+        queue_from(&mut files, &contents, chunk, 160_000, 10);
+        queue_from(&mut files, &contents, chunk, 170_000, 10);
+        queue_from(&mut files, &contents, chunk, 140_000, 100);
+        queue_from(&mut files, &contents, chunk, 155_000, 10);
+        queue_from(&mut files, &contents, chunk, 165_000, 10);
+
+        // Both skips fail in the read from 131,072, which reaches 150,000. The
+        // first asks up to 160,000 and the second up to 170,000.
+        assert!(read_next(&mut files).is_err());
+        assert!(read_next(&mut files).is_err());
+
+        assert_eq!(read_next(&mut files).unwrap(), contents[140_000..140_100]);
+        // Could end before the break, so it is tried, and fails there.
+        let error = read_next(&mut files).unwrap_err();
+        assert!(!error.contains("breaks before"), "{error}");
+        // Ends past all that the first failed read asked for.
+        let error = read_next(&mut files).unwrap_err();
+        assert!(error.contains("breaks before byte 160000"), "{error}");
+    }
+
     #[test]
     fn a_fault_met_by_a_file_and_then_by_a_skip_is_taken_as_a_repeat() {
         let (contents, chunk) = blocks();
@@ -849,7 +895,7 @@ mod tests {
         assert!(read_next(&mut files).is_err());
 
         let error = read_next(&mut files).unwrap_err();
-        assert!(error.contains("past byte 150000"), "{error}");
+        assert!(error.contains("breaks before byte 160000"), "{error}");
         assert_eq!(read_next(&mut files).unwrap(), contents[100_000..100_010]);
     }
 
@@ -902,7 +948,7 @@ mod tests {
         let before = read.get();
         for _ in 0..2 {
             let error = read_next(&mut files).unwrap_err();
-            assert!(error.contains("past byte 4"), "{error}");
+            assert!(error.contains("breaks before byte 6"), "{error}");
         }
         assert_eq!(
             read.get(),

@@ -54,9 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   end of primary Inno header stream", because the 7-Zip library bundled at its end was not read.
   ([#251])
 - `files`, `filtered_files` and `streaming_files` carry on after a file fails. Previously, once a
-  chunk failed to open (for an encrypted file, a missing `.bin` slice or a bad chunk magic), the
-  next file panicked. After a read failed part way through a solid chunk, the files after it in
-  that chunk were reported as damaged; the chunk is now opened again for them. ([#253])
+  chunk failed to open (for an encrypted file, a missing `.bin` slice, a bad chunk magic or a
+  corrupt LZMA1 stream header), the next file panicked. After a read failed part way through a
+  solid chunk, the files after it in that chunk were reported as damaged; the chunk is now opened
+  again for them. If it fails again before getting past where it failed before, the files after
+  that point fail at once rather than each decoding the chunk up to it. ([#253], [#254])
 
 ### Security
 
@@ -88,4 +90,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#251]: https://github.com/russellbanks/inno/pull/251
 [#252]: https://github.com/russellbanks/inno/pull/252
 [#253]: https://github.com/russellbanks/inno/pull/253
+[#254]: https://github.com/russellbanks/inno/pull/254
 [#255]: https://github.com/russellbanks/inno/pull/255

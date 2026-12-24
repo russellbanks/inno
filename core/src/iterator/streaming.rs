@@ -52,14 +52,52 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
     /// Cleared when opening, skipping through or reading the chunk fails,
     /// because the decoder may have stopped part way through a read and its
     /// position no longer matches `current_position`. The next entry then
-    /// opens the chunk again, as Setup does with `FNeedReset`.
+    /// opens the chunk again, as Setup does with `FNeedReset`, unless
+    /// `failure` shows that the chunk is broken before that entry ends.
     chunk: Option<Chunk>,
+    /// The last failure to skip through or read a chunk.
+    failure: Option<ChunkFailure>,
     current_position: u64,
     block: Box<[u8; BLOCK]>,
     /// The part of `block` that has been read from the chunk but not yet handed
     /// to the caller.
     block_start: usize,
     block_end: usize,
+}
+
+/// Where skipping through or reading a chunk failed.
+///
+/// Opening the chunk again lets the entries after a failure recover from one
+/// that does not recur, such as a read that timed out. A fault in the data
+/// recurs, and the entries after it would each decode the chunk again up to
+/// it. So once a chunk that was opened again fails before it gets past where
+/// it failed before, it is taken as broken there.
+struct ChunkFailure {
+    chunk: Chunk,
+    /// Everything before this offset in the chunk had arrived.
+    from: u64,
+    /// The failed read asked for everything up to this offset.
+    to: u64,
+    /// Set once the chunk has failed twice, with the second error.
+    broken: Option<(io::ErrorKind, String)>,
+}
+
+impl ChunkFailure {
+    /// Returns the error for an entry that ends past where the chunk broke, if
+    /// `chunk` is that chunk.
+    fn refuse(&self, chunk: &Chunk, end: u64) -> Option<io::Error> {
+        let (kind, message) = self.broken.as_ref()?;
+        (self.chunk == *chunk && end > self.from).then(|| {
+            io::Error::new(
+                *kind,
+                format!(
+                    "the chunk this file is in could not be read past byte {} for the files \
+                     before it: {message}",
+                    self.from
+                ),
+            )
+        })
+    }
 }
 
 impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
@@ -105,6 +143,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
             reader: FilesReader::Source(Some(source)),
             entries,
             chunk: None,
+            failure: None,
             current_position: 0,
             block: new_block(),
             block_start: 0,
@@ -121,6 +160,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
             reader: FilesReader::Source(Some(Source::Embedded(Embedded::new(reader, 0)))),
             entries: VecDeque::new(),
             chunk: None,
+            failure: None,
             current_position: 0,
             block: new_block(),
             block_start: 0,
@@ -162,6 +202,14 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         self.block_start = 0;
         self.block_end = 0;
 
+        if let Some(error) = self
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.refuse(&chunk, target_offset.saturating_add(file.size())))
+        {
+            return Some(Err(error.into()));
+        }
+
         // A chunk cannot seek backwards and the reader may be in a different
         // one, so either case starts that chunk again. Entry order does not go
         // backwards within a chunk on an installer Inno Setup built, so this is
@@ -177,14 +225,21 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         }
 
         if self.current_position < target_offset {
-            if let Err(err) = io::copy(
-                &mut self
-                    .reader
-                    .by_ref()
-                    .take(target_offset - self.current_position),
-                &mut io::sink(),
-            ) {
-                self.chunk = None;
+            let mut skip = self
+                .reader
+                .by_ref()
+                .take(target_offset - self.current_position);
+            // `copy` stops without an error where the chunk ends.
+            let skipped = io::copy(&mut skip, &mut io::sink()).and_then(|_| {
+                if skip.limit() == 0 {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::UnexpectedEof.into())
+                }
+            });
+            if let Err(err) = skipped {
+                let from = target_offset - skip.limit();
+                self.read_failed(from, target_offset, &err);
                 return Some(Err(err.into()));
             }
 
@@ -215,7 +270,8 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         let count = usize::try_from(limit.min((BLOCK - at) as u64)).unwrap_or(BLOCK - at);
 
         if let Err(error) = self.reader.read_exact(&mut self.block[at..at + count]) {
-            self.chunk = None;
+            let from = self.current_position;
+            self.read_failed(from, from + count as u64, &error);
             return Err(error);
         }
         self.current_position += count as u64;
@@ -223,6 +279,30 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         self.block_end = at + count;
 
         Ok(count)
+    }
+
+    /// Lets go of the chunk after reading somewhere from `from` to `to` in it
+    /// failed, and records the failure as [`ChunkFailure`] describes.
+    fn read_failed(&mut self, from: u64, to: u64, error: &io::Error) {
+        let Some(chunk) = self.chunk.take() else {
+            return;
+        };
+
+        self.failure = Some(match self.failure.take() {
+            Some(earlier) if earlier.chunk == chunk && earlier.broken.is_some() => earlier,
+            Some(earlier) if earlier.chunk == chunk && from < earlier.to => ChunkFailure {
+                chunk,
+                from: from.max(earlier.from),
+                to,
+                broken: Some((error.kind(), error.to_string())),
+            },
+            _ => ChunkFailure {
+                chunk,
+                from,
+                to,
+                broken: None,
+            },
+        });
     }
 }
 
@@ -418,7 +498,11 @@ impl<R: Read + Seek> fmt::Debug for FileReader<'_, '_, R> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+    use std::{
+        cell::Cell,
+        io::{self, Cursor, Read, Seek, SeekFrom},
+        rc::Rc,
+    };
 
     use super::{Checksum, CompressionFilter, FileReader, StreamingFiles};
     use crate::{
@@ -439,16 +523,29 @@ mod tests {
         }
     }
 
-    /// Queues the `size` bytes at `offset` in `chunk` to be read next.
+    /// Queues the `size` bytes at `offset` in `chunk` of [`DATA`] to be read
+    /// next.
     fn queue<R: Read + Seek>(
         files: &mut StreamingFiles<'_, R>,
         chunk: Chunk,
         offset: u64,
         size: u64,
     ) {
-        let checksum = Checksum::new_crc32(crc32fast::hash(
-            &DATA[4..][usize::try_from(offset).unwrap()..][..usize::try_from(size).unwrap()],
-        ));
+        queue_from(files, &DATA[4..], chunk, offset, size);
+    }
+
+    /// Queues the `size` bytes at `offset` in `chunk`, which holds `contents`,
+    /// to be read next.
+    fn queue_from<R: Read + Seek>(
+        files: &mut StreamingFiles<'_, R>,
+        contents: &[u8],
+        chunk: Chunk,
+        offset: u64,
+        size: u64,
+    ) {
+        let start = usize::try_from(offset).unwrap();
+        let end = usize::try_from(offset + size).unwrap().min(contents.len());
+        let checksum = Checksum::new_crc32(crc32fast::hash(&contents[start.min(end)..end]));
         let file = location::File {
             offset,
             size,
@@ -532,6 +629,67 @@ mod tests {
 
         assert!(read_next(&mut files).unwrap_err().contains("timed out"));
         assert_eq!(read_next(&mut files).unwrap(), b"lo");
+    }
+
+    /// Counts the bytes read through it.
+    struct Counting {
+        inner: Cursor<&'static [u8]>,
+        read: Rc<Cell<u64>>,
+    }
+
+    impl Read for Counting {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let count = self.inner.read(buf)?;
+            self.read.set(self.read.get() + count as u64);
+            Ok(count)
+        }
+    }
+
+    impl Seek for Counting {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn a_chunk_that_fails_twice_at_the_same_place_is_not_read_again_past_it() {
+        // The chunk says it holds ten bytes, but the data stops after four.
+        const CUT: &[u8] = b"zlb\x1aabcd";
+        const CONTENTS: &[u8] = b"abcdefghij";
+        let chunk = Chunk {
+            original_size: 10,
+            ..Chunk::default()
+        };
+
+        let read = Rc::new(Cell::new(0));
+        let mut data = Counting {
+            inner: Cursor::new(CUT),
+            read: Rc::clone(&read),
+        };
+        let mut files = StreamingFiles::over(&mut data);
+        for (offset, size) in [(0, 2), (2, 4), (6, 1), (7, 1), (8, 2), (0, 3)] {
+            queue_from(&mut files, CONTENTS, chunk, offset, size);
+        }
+
+        assert_eq!(read_next(&mut files).unwrap(), b"ab");
+        // Fails part way, and the next file opens the chunk again to find it
+        // fails in the same place.
+        assert!(read_next(&mut files).is_err());
+        assert!(read_next(&mut files).is_err());
+
+        let before = read.get();
+        for _ in 0..2 {
+            let error = read_next(&mut files).unwrap_err();
+            assert!(error.contains("past byte 4"), "{error}");
+        }
+        assert_eq!(
+            read.get(),
+            before,
+            "the chunk was read again past the break"
+        );
+
+        // A file before the break can still be read.
+        assert_eq!(read_next(&mut files).unwrap(), b"abc");
     }
 
     /// A checksum failure has to reach the caller through `Read`, which only

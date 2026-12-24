@@ -57,8 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chunk failed to open (for an encrypted file, a missing `.bin` slice, a bad chunk magic or a
   corrupt LZMA1 stream header), the next file panicked. After a read failed part way through a
   solid chunk, the files after it in that chunk were reported as damaged; the chunk is now opened
-  again for them. If it fails again before getting past where it failed before, the files after
-  that point fail at once rather than each decoding the chunk up to it. ([#253], [#254])
+  again for them. If the data itself is at fault, so that the chunk fails again in the same place,
+  the files after that point fail at once rather than each decoding the chunk up to it. ([#253],
+  [#254])
 
 ### Security
 

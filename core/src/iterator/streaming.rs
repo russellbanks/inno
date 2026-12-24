@@ -77,6 +77,11 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
 ///
 /// No read asks for more than a [`BLOCK`], so these are close enough together
 /// that a failure elsewhere in the chunk is not mistaken for the same one.
+///
+/// Only a fault in the data is recorded, as [`is_data_fault`] tells. A failure
+/// to get the data from the source, such as a read that timed out, can happen
+/// in the same place again while the source is still down, and says nothing
+/// about the data. The chunk is opened again for every entry after one.
 struct ChunkFailure {
     chunk: Chunk,
     /// Everything before this offset in the chunk had arrived.
@@ -85,6 +90,25 @@ struct ChunkFailure {
     to: u64,
     /// Set once the chunk has failed twice, with the second error.
     broken: Option<(io::ErrorKind, String)>,
+}
+
+/// Whether `error` is the decoder or the chunk's own reading finding the data
+/// corrupt or cut short, which happens the same way each time it is read.
+///
+/// These are the kinds they fail with. `Other` is among them because
+/// lzma-rust2 returns it for a match that reaches back before the start of the
+/// data, the usual sign of a corrupt LZMA stream, and the standard library
+/// never returns it. Running out of memory is left out, since memory can be
+/// freed between one entry and the next.
+fn is_data_fault(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData
+            | io::ErrorKind::InvalidInput
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::Unsupported
+            | io::ErrorKind::Other
+    )
 }
 
 impl ChunkFailure {
@@ -316,6 +340,9 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
         let Some(chunk) = self.chunk.take() else {
             return;
         };
+        if !is_data_fault(error) {
+            return;
+        }
 
         self.failure = Some(match self.failure.take() {
             Some(earlier) if earlier.chunk == chunk && earlier.broken.is_some() => earlier,
@@ -662,22 +689,24 @@ mod tests {
         assert_eq!(read_next(&mut files).unwrap(), b"lo");
     }
 
-    /// A stored chunk at the start of the data, which fails once on each pass
-    /// in `failures`, at the offset in the chunk paired with it. A pass is
-    /// counted each time the chunk is opened.
+    /// A stored chunk at the start of the data, which fails once with `kind`
+    /// on each pass in `failures`, at the offset in the chunk paired with it. A
+    /// pass is counted each time the chunk is opened.
     struct FailsOnPasses {
         inner: Cursor<Vec<u8>>,
+        kind: io::ErrorKind,
         failures: &'static [(usize, u64)],
         pass: usize,
         failed_this_pass: bool,
     }
 
     impl FailsOnPasses {
-        fn new(contents: &[u8], failures: &'static [(usize, u64)]) -> Self {
+        fn new(contents: &[u8], kind: io::ErrorKind, failures: &'static [(usize, u64)]) -> Self {
             let mut data = b"zlb\x1a".to_vec();
             data.extend_from_slice(contents);
             Self {
                 inner: Cursor::new(data),
+                kind,
                 failures,
                 pass: 0,
                 failed_this_pass: false,
@@ -697,7 +726,7 @@ mod tests {
                 let position = self.inner.position();
                 if position == fail_at {
                     self.failed_this_pass = true;
-                    return Err(io::ErrorKind::TimedOut.into());
+                    return Err(self.kind.into());
                 }
                 if position < fail_at {
                     len = len.min(usize::try_from(fail_at - position).unwrap());
@@ -721,20 +750,48 @@ mod tests {
     #[test]
     fn a_failure_that_a_later_read_got_past_is_not_taken_as_a_repeat() {
         // Reading `hel` fails after `he` on the first and third passes.
-        let mut data = FailsOnPasses::new(&DATA[4..], &[(1, 2), (3, 2)]);
+        let mut data =
+            FailsOnPasses::new(&DATA[4..], io::ErrorKind::InvalidData, &[(1, 2), (3, 2)]);
         let mut files = StreamingFiles::over(&mut data);
         queue(&mut files, stored_chunk(0), 0, 3);
         queue(&mut files, stored_chunk(0), 3, 2);
         queue(&mut files, stored_chunk(0), 0, 3);
         queue(&mut files, stored_chunk(0), 3, 2);
 
-        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert!(read_next(&mut files).unwrap_err().contains("invalid data"));
         // Reads past where the first pass failed.
         assert_eq!(read_next(&mut files).unwrap(), b"lo");
         // Goes back, so the chunk is opened again, and fails in the same place.
-        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert!(read_next(&mut files).unwrap_err().contains("invalid data"));
         // The second pass got past that place, so this is not a repeat.
         assert_eq!(read_next(&mut files).unwrap(), b"lo");
+    }
+
+    /// A source that is still down when the chunk is opened again fails in the
+    /// same place, but that says nothing about the data.
+    #[test]
+    fn a_chunk_that_times_out_twice_in_the_same_place_is_opened_again() {
+        let mut data = FailsOnPasses::new(&DATA[4..], io::ErrorKind::TimedOut, &[(1, 2), (2, 2)]);
+        let mut files = StreamingFiles::over(&mut data);
+        for _ in 0..3 {
+            queue(&mut files, stored_chunk(0), 0, 3);
+        }
+
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert_eq!(read_next(&mut files).unwrap(), b"hel");
+    }
+
+    #[test]
+    fn only_the_data_being_corrupt_or_cut_short_is_a_data_fault() {
+        use io::ErrorKind::*;
+
+        for kind in [InvalidData, InvalidInput, UnexpectedEof, Unsupported, Other] {
+            assert!(super::is_data_fault(&kind.into()), "{kind:?}");
+        }
+        for kind in [TimedOut, WouldBlock, ConnectionReset, NotFound, OutOfMemory] {
+            assert!(!super::is_data_fault(&kind.into()), "{kind:?}");
+        }
     }
 
     /// Bytes that do not repeat within a block, in a chunk of several blocks.
@@ -750,32 +807,40 @@ mod tests {
     #[test]
     fn a_failure_past_the_last_one_is_not_taken_as_a_repeat() {
         let (contents, chunk) = blocks();
-        let mut data = FailsOnPasses::new(&contents, &[(1, 10_000), (2, 150_000)]);
+        let mut data = FailsOnPasses::new(
+            &contents,
+            io::ErrorKind::InvalidData,
+            &[(1, 10_000), (2, 150_000)],
+        );
         let mut files = StreamingFiles::over(&mut data);
         queue_from(&mut files, &contents, chunk, 190_000, 10);
         queue_from(&mut files, &contents, chunk, 195_000, 10);
         queue_from(&mut files, &contents, chunk, 196_000, 10);
 
         // Skipping to the first file fails at 10,000.
-        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert!(read_next(&mut files).unwrap_err().contains("invalid data"));
         // Skipping to the second gets past that, then fails at 150,000, which
         // is still short of the first file.
-        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert!(read_next(&mut files).unwrap_err().contains("invalid data"));
         assert_eq!(read_next(&mut files).unwrap(), contents[196_000..196_010]);
     }
 
     #[test]
     fn a_failure_short_of_the_last_one_is_not_taken_as_a_repeat() {
         let (contents, chunk) = blocks();
-        let mut data = FailsOnPasses::new(&contents, &[(1, 100_000), (2, 10_000)]);
+        let mut data = FailsOnPasses::new(
+            &contents,
+            io::ErrorKind::InvalidData,
+            &[(1, 100_000), (2, 10_000)],
+        );
         let mut files = StreamingFiles::over(&mut data);
         queue_from(&mut files, &contents, chunk, 190_000, 10);
         queue_from(&mut files, &contents, chunk, 50_000, 10);
         queue_from(&mut files, &contents, chunk, 190_000, 10);
 
-        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert!(read_next(&mut files).unwrap_err().contains("invalid data"));
         // Fails at 10,000, before it gets near where the first pass failed.
-        assert!(read_next(&mut files).unwrap_err().contains("timed out"));
+        assert!(read_next(&mut files).unwrap_err().contains("invalid data"));
         assert_eq!(read_next(&mut files).unwrap(), contents[190_000..190_010]);
     }
 

@@ -69,18 +69,23 @@ impl Args {
     /// invalid.
     #[must_use]
     pub fn read() -> Self {
-        let environment = environment_password(std::env::var_os(PASSWORD_VARIABLE));
-        Self::read_from(std::env::args_os(), environment).unwrap_or_else(|error| error.exit())
+        Self::read_from(std::env::args_os(), || {
+            environment_password(std::env::var_os(PASSWORD_VARIABLE))
+        })
+        .unwrap_or_else(|error| error.exit())
     }
 
-    fn read_from<I, T>(arguments: I, environment: Option<String>) -> clap::error::Result<Self>
+    /// Parses `arguments`, and calls `environment` for the password only if they are valid and
+    /// don't give one, so a warning about the variable comes only when it would have been used.
+    fn read_from<I, T, E>(arguments: I, environment: E) -> clap::error::Result<Self>
     where
         I: IntoIterator<Item = T>,
         T: Into<OsString> + Clone,
+        E: FnOnce() -> Option<String>,
     {
         let mut args = Self::try_parse_from(arguments)?;
         if args.password.is_none()
-            && let Some(password) = environment
+            && let Some(password) = environment()
         {
             args.password = Some(password);
             args.password_from_environment = true;
@@ -135,16 +140,15 @@ mod tests {
     use super::{Args, Command, Password, environment_password};
 
     fn parse(args: &[&str]) -> Result<Command, ErrorKind> {
-        Args::read_from(["innex", "setup.exe"].iter().chain(args), None)
+        Args::read_from(["innex", "setup.exe"].iter().chain(args), || None)
             .map(|args| args.into_parts().2)
             .map_err(|error| error.kind())
     }
 
     fn password_with(args: &[&str], environment: Option<&str>) -> Option<Password> {
-        Args::read_from(
-            ["innex", "setup.exe"].iter().chain(args),
-            environment.map(str::to_owned),
-        )
+        Args::read_from(["innex", "setup.exe"].iter().chain(args), || {
+            environment.map(str::to_owned)
+        })
         .unwrap()
         .into_parts()
         .1
@@ -183,7 +187,7 @@ mod tests {
                 ["innex", "setup.exe", "--password", "secret"]
                     .iter()
                     .chain(mode),
-                None,
+                || None,
             )
             .unwrap();
             assert_eq!(
@@ -233,6 +237,20 @@ mod tests {
                 from_environment: false,
             })
         );
+    }
+
+    /// So a warning that it can't be used comes only when it would have been.
+    #[test]
+    fn the_environment_is_read_only_for_a_password_that_was_not_given() {
+        let unread = || -> Option<String> { panic!("INNEX_PASSWORD was read") };
+        for args in [
+            &["-p", "given"][..],
+            &["--version"],
+            &["--help"],
+            &["--no-such-flag"],
+        ] {
+            let _ = Args::read_from(["innex", "setup.exe"].iter().chain(args), unread);
+        }
     }
 
     #[test]

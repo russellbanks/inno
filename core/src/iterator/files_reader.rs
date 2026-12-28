@@ -4,14 +4,62 @@ use crate::{
     Source,
     error::InnoResult,
     read::{
+        DataSource, NotGot,
         chunk::Chunk,
         data_chunk::{DataChunkReader, source_lost},
     },
 };
 
+/// The installer's data, noting whether, and why, it failed to deliver since a
+/// chunk was opened, as [`DataSource::not_got`] says.
+///
+/// That separates the source failing, which may not happen again, from data
+/// that arrived but is corrupt or stops early, which happens every time. The
+/// error can't tell them apart: lzma-rust2 keeps only an error's kind and
+/// message, a reader passed to [`Inno::new`](crate::Inno::new) can fail with
+/// any kind, and a missing slice ends the data rather than failing.
+pub(super) struct Watched<S> {
+    inner: S,
+    not_got: Option<NotGot>,
+}
+
+impl<S> Watched<S> {
+    pub(super) const fn new(inner: S) -> Self {
+        Self {
+            inner,
+            not_got: None,
+        }
+    }
+}
+
+impl<S: DataSource> Read for Watched<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.inner.read(buf);
+        if let Some(now) = self.inner.not_got(&result) {
+            // There's no telling when a failed source will be back, so that
+            // outweighs a slice that is waiting to be finished.
+            match (&self.not_got, &now) {
+                (None, _) | (Some(NotGot::Incomplete(_)), NotGot::Failed) => {
+                    self.not_got = Some(now);
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+}
+
+impl<S: DataSource> DataSource for Watched<S> {
+    fn seek_to(&mut self, slice: u32, offset: u64) -> io::Result<()> {
+        // Opening a chunk starts with this.
+        self.not_got = None;
+        self.inner.seek_to(slice, offset)
+    }
+}
+
 pub(super) enum FilesReader<'reader, R: Read + Seek> {
-    Source(Option<Source<'reader, R>>),
-    Chunk(Option<DataChunkReader<Source<'reader, R>>>),
+    Source(Option<Watched<Source<'reader, R>>>),
+    Chunk(Option<DataChunkReader<Watched<Source<'reader, R>>>>),
 }
 
 impl<R: Read + Seek> FilesReader<'_, R> {
@@ -40,6 +88,16 @@ impl<R: Read + Seek> FilesReader<'_, R> {
     pub(super) fn reinitialize(&mut self, chunk: &Chunk) -> InnoResult<&mut Self> {
         self.to_source_mut();
         self.to_chunk_mut(chunk)
+    }
+
+    /// Whether, and why, reading the installer's data failed to deliver since
+    /// the chunk was opened. The source being gone counts as a failure.
+    pub(super) fn not_got(&self) -> Option<NotGot> {
+        match self {
+            Self::Source(Some(source)) => source.not_got.clone(),
+            Self::Chunk(Some(reader)) => reader.get_ref().get_ref().not_got.clone(),
+            Self::Source(None) | Self::Chunk(None) => Some(NotGot::Failed),
+        }
     }
 }
 

@@ -528,6 +528,13 @@ impl<R: Read + Seek> read::DataSource for Source<'_, R> {
             Self::Slices(source) => source.seek_to(slice, offset),
         }
     }
+
+    fn not_got(&self, result: &io::Result<usize>) -> Option<read::NotGot> {
+        match self {
+            Self::Embedded(source) => source.not_got(result),
+            Self::Slices(source) => source.not_got(result),
+        }
+    }
 }
 
 impl Inno<io::BufReader<fs::File>> {
@@ -784,6 +791,9 @@ impl<R: Read + Seek> Inno<R> {
     /// that decompress to more than the memory there is. To read installers you
     /// do not trust, use [`streaming_files`], which does not hold whole files.
     ///
+    /// A file that fails does not stop the ones after it, as
+    /// [`streaming_files`] describes.
+    ///
     /// [`filtered_files`]: Self::filtered_files
     /// [`streaming_files`]: Self::streaming_files
     #[cfg(feature = "extract")]
@@ -798,6 +808,9 @@ impl<R: Read + Seek> Inno<R> {
     ///
     /// Each file is read into memory whole, as with [`files`]. To read
     /// installers you do not trust, use [`streaming_files`].
+    ///
+    /// A file that fails does not stop the ones after it, as
+    /// [`streaming_files`] describes.
     ///
     /// [`Filter`]: std::iter::Filter
     /// [`files`]: Self::files
@@ -829,6 +842,15 @@ impl<R: Read + Seek> Inno<R> {
     ///
     /// Reading one byte still pulls 64 KiB from the chunk, so this is not a
     /// cheap way to peek at the start of a file.
+    ///
+    /// A file that fails doesn't stop the ones after it: its chunk is opened
+    /// again for the next one. Some failures make that pointless: if the data
+    /// is corrupt and the chunk fails in the same place a second time, or a
+    /// `.bin` slice is missing or cut short, the later files in the chunk fail
+    /// at once instead of decoding it up to the same place again. That lasts as
+    /// long as the iterator, which assumes the installer's files don't change
+    /// while it runs. To read a slice that has been completed or replaced
+    /// since, start a new iterator.
     ///
     /// [`filtered_files`]: Self::filtered_files
     #[cfg(feature = "extract")]

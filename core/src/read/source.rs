@@ -1,5 +1,21 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
+use crate::slice::IncompleteSlice;
+
+/// Why a read did not get the installer's data.
+///
+/// Data that arrived but is corrupt, or stops early in the setup executable,
+/// is not one of these: it comes out the same however often it is read.
+#[derive(Clone, Debug)]
+pub(crate) enum NotGot {
+    /// The source failed, as a read that times out does. Another try may get
+    /// further.
+    Failed,
+    /// A slice file is missing or shorter than it should be. Another try is
+    /// worth it only once the file has changed.
+    Incomplete(IncompleteSlice),
+}
+
 /// Where an installer's file data is read from: the setup executable itself,
 /// after the header, or the numbered `.bin` slices beside it. A file entry's
 /// offsets mean the same in both cases, so which file to look in is the only
@@ -12,6 +28,18 @@ pub trait DataSource: Read {
     /// Returns an error if the slice cannot be reached, which for an
     /// installer whose data is embedded means any slice but the first.
     fn seek_to(&mut self, slice: u32, offset: u64) -> io::Result<()>;
+
+    /// Says why the last read, which returned `result`, did not get the data.
+    /// Returns `None` if it did, even if that data is corrupt or ends there.
+    ///
+    /// By default, every error except an interruption is a failure of the
+    /// source, because a reader can fail with any kind of error.
+    fn not_got(&self, result: &io::Result<usize>) -> Option<NotGot> {
+        match result {
+            Err(error) if error.kind() != io::ErrorKind::Interrupted => Some(NotGot::Failed),
+            _ => None,
+        }
+    }
 }
 
 /// Data kept inside the setup executable, after its header.

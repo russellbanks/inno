@@ -18,6 +18,7 @@
 //! the recorded offset, in the file for that slice.
 
 use std::{
+    error, fmt,
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
     num::NonZeroU8,
@@ -26,7 +27,7 @@ use std::{
 
 use zerocopy::LE;
 
-use crate::read::{DataSource, ReadBytesExt};
+use crate::read::{DataSource, NotGot, ReadBytesExt};
 
 /// The first bytes of a slice file whose size follows as 32 bits. The two
 /// spellings are the 16-bit and 32-bit builds of Inno Setup, and nothing else
@@ -113,20 +114,86 @@ fn filename(base: &str, slice: u32, slices_per_disk: SlicesPerDisk) -> String {
     )
 }
 
+/// The error for a file that is there but doesn't begin like a slice. Unlike
+/// a slice that is missing or cut short, it is wrong, and stays wrong.
+#[derive(Debug)]
+struct NotASlice(String);
+
+impl fmt::Display for NotASlice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl error::Error for NotASlice {}
+
+/// A slice file that isn't all there: missing, or shorter than it should be,
+/// as it is while still being copied or downloaded.
+#[derive(Clone, Debug)]
+pub(crate) struct IncompleteSlice {
+    /// Where the slice was looked for, or the file it was read from.
+    path: PathBuf,
+    end: SliceEnd,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SliceEnd {
+    /// There is no file.
+    Missing,
+    /// The file ends inside its header.
+    InHeader,
+    /// The file ends before the size its header gives.
+    InData,
+}
+
+impl IncompleteSlice {
+    /// The kind of error for the files it stops.
+    pub(crate) const fn kind(&self) -> io::ErrorKind {
+        match self.end {
+            SliceEnd::Missing => io::ErrorKind::NotFound,
+            SliceEnd::InHeader | SliceEnd::InData => io::ErrorKind::UnexpectedEof,
+        }
+    }
+}
+
+impl fmt::Display for IncompleteSlice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path.display();
+        match self.end {
+            SliceEnd::Missing => write!(f, "{path} could not be found"),
+            SliceEnd::InHeader => write!(f, "{path} ends inside its header"),
+            SliceEnd::InData => write!(f, "{path} is shorter than its header says"),
+        }
+    }
+}
+
 /// Reads and checks a slice file's own header, returning the size it claims
 /// and how long the header is.
 fn read_header(reader: &mut impl Read, name: &str) -> io::Result<(u64, u64)> {
+    // std never reports a failed read as the end of a file, so this error
+    // means the file is too short, as it is while still being copied.
+    let cut_short = |error: io::Error| {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            io::Error::new(error.kind(), format!("{name} ends inside its header"))
+        } else {
+            error
+        }
+    };
+
     let mut magic = [0_u8; 8];
-    reader.read_exact(&mut magic)?;
+    reader.read_exact(&mut magic).map_err(cut_short)?;
 
     if MAGIC.contains(&&magic) {
-        Ok((u64::from(reader.read_u32::<LE>()?), HEADER_SIZE))
+        let size = reader.read_u32::<LE>().map_err(cut_short)?;
+        Ok((u64::from(size), HEADER_SIZE))
     } else if &magic == MAGIC_64 {
-        Ok((reader.read_u64::<LE>()?, HEADER_SIZE_64))
+        Ok((reader.read_u64::<LE>().map_err(cut_short)?, HEADER_SIZE_64))
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{name} does not begin like a slice of an installer"),
+            NotASlice(format!(
+                "{name} does not begin like a slice of an installer"
+            )),
         ))
     }
 }
@@ -144,14 +211,28 @@ pub(crate) struct Slices {
     alternate: Option<String>,
     slices_per_disk: SlicesPerDisk,
     open: Option<Open>,
+    /// Set when the last read stopped because a slice isn't all there.
+    incomplete: Option<IncompleteSlice>,
 }
 
 struct Open {
     slice: u32,
+    path: PathBuf,
     size: u64,
     /// Where the slice's data starts, just past its header.
     data_start: u64,
     reader: BufReader<File>,
+}
+
+impl Open {
+    /// Reads from `position`, where the reader is, stopping at the size the
+    /// header gives. Also returns whether the file ended before that size.
+    fn read_from(&mut self, position: u64, buffer: &mut [u8]) -> io::Result<(usize, bool)> {
+        let remaining = usize::try_from(self.size.saturating_sub(position)).unwrap_or(usize::MAX);
+        let wanted = buffer.len().min(remaining);
+        let read = self.reader.read(&mut buffer[..wanted])?;
+        Ok((read, read == 0 && wanted > 0))
+    }
 }
 
 impl Slices {
@@ -197,6 +278,7 @@ impl Slices {
             alternate: None,
             slices_per_disk,
             open: None,
+            incomplete: None,
         }
     }
 
@@ -224,6 +306,13 @@ impl Slices {
         }
     }
 
+    /// Closes the open slice, so the next read opens it again and sees the
+    /// file as it is now.
+    pub(crate) fn close(&mut self) {
+        self.open = None;
+        self.incomplete = None;
+    }
+
     /// Makes `slice` the open one, leaving the reader positioned just past
     /// its header. Already open, nothing happens and the position is kept.
     fn open(&mut self, slice: u32) -> io::Result<&mut Open> {
@@ -236,6 +325,7 @@ impl Slices {
 
             self.open = Some(Open {
                 slice,
+                path,
                 size,
                 data_start,
                 reader,
@@ -263,10 +353,31 @@ impl DataSource for Slices {
         open.reader.seek(SeekFrom::Start(offset))?;
         Ok(())
     }
+
+    /// A slice that is missing or cut short may still be on its way, so the
+    /// data stopping there is [`NotGot::Incomplete`]. A file that doesn't
+    /// begin like a slice is corrupt data, even though it fails as a read
+    /// would.
+    fn not_got(&self, result: &io::Result<usize>) -> Option<NotGot> {
+        if let Some(incomplete) = &self.incomplete {
+            return Some(NotGot::Incomplete(incomplete.clone()));
+        }
+
+        match result {
+            Err(error)
+                if error.kind() != io::ErrorKind::Interrupted
+                    && !error.get_ref().is_some_and(|inner| inner.is::<NotASlice>()) =>
+            {
+                Some(NotGot::Failed)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Read for Slices {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.incomplete = None;
         let Some(open) = self.open.as_mut() else {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -274,30 +385,47 @@ impl Read for Slices {
             ));
         };
 
-        let position = open.reader.stream_position()?;
-        if position < open.size {
-            let remaining = usize::try_from(open.size - position).unwrap_or(usize::MAX);
-            let wanted = buffer.len().min(remaining);
-            return open.reader.read(&mut buffer[..wanted]);
+        let mut position = open.reader.stream_position()?;
+        if position >= open.size {
+            // The slice is spent. A chunk is allowed to run on into the next
+            // one, where it continues immediately after that slice's own
+            // header.
+            let next = open.slice + 1;
+            let open = match self.open(next) {
+                Ok(open) => open,
+                // No next file is the end of the data, not a failure to read
+                // it. As an error it would break every reader that finishes by
+                // asking once more. A chunk genuinely cut short still fails, in
+                // the layer that knows how much it was owed.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.incomplete = Some(IncompleteSlice {
+                        path: self.path(next),
+                        end: SliceEnd::Missing,
+                    });
+                    return Ok(0);
+                }
+                // Only reading the header can give this.
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    self.incomplete = Some(IncompleteSlice {
+                        path: self.path(next),
+                        end: SliceEnd::InHeader,
+                    });
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
+            position = open.reader.seek(SeekFrom::Start(open.data_start))?;
         }
 
-        // The slice is spent. A chunk is allowed to run on into the next one,
-        // where it continues immediately after that slice's own header.
-        let next = open.slice + 1;
-        let open = match self.open(next) {
-            Ok(open) => open,
-            // No next file is the end of the data, not a failure to read it.
-            // As an error it would break every reader that finishes by asking
-            // once more. A chunk genuinely cut short still fails, in the layer
-            // that knows how much it was owed.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(error),
-        };
-        open.reader.seek(SeekFrom::Start(open.data_start))?;
-        let remaining =
-            usize::try_from(open.size.saturating_sub(open.data_start)).unwrap_or(usize::MAX);
-        let wanted = buffer.len().min(remaining);
-        open.reader.read(&mut buffer[..wanted])
+        let open = self.open.as_mut().expect("opened above");
+        let (read, cut_short) = open.read_from(position, buffer)?;
+        if cut_short {
+            self.incomplete = Some(IncompleteSlice {
+                path: open.path.clone(),
+                end: SliceEnd::InData,
+            });
+        }
+        Ok(read)
     }
 }
 

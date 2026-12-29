@@ -95,7 +95,8 @@ mod with_decrypt {
         }
 
         /// Derives the key for a parsed installer, checking the password
-        /// against the installer's own check if it has one.
+        /// against the installer's own check if it has one, as every
+        /// installer from 6.4 that has a password or encrypts does.
         ///
         /// Returns `None` if the installer encrypts nothing, in which case
         /// there is nothing to decrypt even with the right password.
@@ -113,18 +114,16 @@ mod with_decrypt {
                 let Some(encryption_header) = inno.encryption_header() else {
                     return Ok(None);
                 };
-                let full = encryption_header.encryption_use() == EncryptionUse::Full;
                 let encrypted = encryption_header.encryption_use() != EncryptionUse::None;
 
                 if !password_protected && !encrypted {
                     return Ok(None);
                 }
 
+                // The compiler writes the password test whenever it has a
+                // password, which it needs in order to encrypt.
                 let key = Self::derive_xchacha20(password, encryption_header)?;
-
-                // Setup checks the password only when the script set one, or
-                // when it could not have read this far without it.
-                if (password_protected || full) && !key.passes_test(encryption_header) {
+                if !key.passes_test(encryption_header) {
                     return Err(InnoError::IncorrectPassword);
                 }
 
@@ -439,6 +438,7 @@ mod with_decrypt {
         use chacha20::cipher::{KeyIvInit, StreamCipher};
         use encoding_rs::{UTF_16LE, WINDOWS_1250, WINDOWS_1251, WINDOWS_1252, WINDOWS_1257};
         use sha1::{Digest, Sha1};
+        use sha2::Sha256;
         use zeroize::Zeroizing;
 
         use super::{
@@ -446,9 +446,11 @@ mod with_decrypt {
             legacy_password_matches,
         };
         use crate::{
-            encryption::{EncryptionHeader, EncryptionNonce},
+            Header, InnoInner,
+            encryption::{EncryptionHeader, EncryptionNonce, EncryptionUse},
             entry::Checksum,
-            error::InnoError,
+            error::{HeaderStream, InnoError},
+            version::InnoVersion,
         };
 
         fn key(base_nonce: EncryptionNonce) -> DecryptionKey {
@@ -683,6 +685,108 @@ mod with_decrypt {
                 Some(Checksum::new_crc32(!crc32)),
                 None
             ));
+        }
+
+        /// The encryption header of an installer that Inno Setup 7.1.1 compiled
+        /// with `Password=pässwörd`, `Encryption=full`,
+        /// `EncryptionKeyDerivation=pbkdf2/1` and `InternalCompressLevel=none`,
+        /// and one file holding `hello\n`.
+        const COMPILED_ENCRYPTION_HEADER: [u8; 53] = [
+            0x75, 0x97, 0x60, 0x4f, 0x02, 0x58, 0x46, 0x86, 0xbd, 0x20, 0xd9, 0x85, 0xfc, 0x71,
+            0xec, 0xe1, 0x09, 0x57, 0x8d, 0xab, 0x87, 0x01, 0x00, 0x00, 0x00, 0x29, 0x7f, 0x1f,
+            0xb4, 0x28, 0x92, 0xf8, 0x81, 0x9e, 0xb7, 0xfa, 0x36, 0x8d, 0x03, 0x0b, 0x09, 0xd8,
+            0x67, 0x69, 0x8d, 0xc8, 0x6b, 0xb7, 0x5c, 0x0c, 0xd9, 0xd6, 0x3f,
+        ];
+
+        /// The first encrypted bytes of that installer's primary header stream.
+        const COMPILED_PRIMARY_HEADER: [u8; 12] = [
+            0x2d, 0x5e, 0x20, 0xd2, 0x28, 0xaf, 0x39, 0xc4, 0x1a, 0x8d, 0xa0, 0xff,
+        ];
+
+        /// The first encrypted bytes of its secondary header stream, which locates
+        /// the file.
+        const COMPILED_SECONDARY_HEADER: [u8; 72] = [
+            0xae, 0xd2, 0x14, 0xa4, 0x60, 0xdc, 0x41, 0xc0, 0xd1, 0x9b, 0x8b, 0x2d, 0xe5, 0xa0,
+            0x54, 0x5c, 0x57, 0x96, 0x33, 0x7e, 0x96, 0xef, 0x7c, 0xcd, 0xbc, 0xb6, 0xf7, 0x6c,
+            0x56, 0x90, 0x1f, 0x4a, 0x1e, 0xf1, 0x17, 0x69, 0x21, 0xe5, 0x3b, 0x86, 0x7f, 0x28,
+            0x3d, 0x65, 0x75, 0x05, 0xf9, 0xb0, 0xdc, 0x29, 0xba, 0x2e, 0xe3, 0x22, 0xbc, 0x0e,
+            0x72, 0x97, 0x3a, 0x0e, 0xc3, 0x6e, 0xd2, 0x60, 0x27, 0xd5, 0xa9, 0xfd, 0x26, 0xc0,
+            0x01, 0x08,
+        ];
+
+        fn compiled_encryption_header() -> EncryptionHeader {
+            EncryptionHeader::read(
+                COMPILED_ENCRYPTION_HEADER.as_slice(),
+                InnoVersion::new(7, 1, 1, 0),
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn the_header_streams_decrypt_as_inno_setup_encrypted_them() {
+            let encryption_header = compiled_encryption_header();
+            assert!(matches!(
+                DecryptionKey::for_full_encryption("password", &encryption_header),
+                Err(InnoError::IncorrectPassword)
+            ));
+            let key = DecryptionKey::for_full_encryption("pässwörd", &encryption_header).unwrap();
+
+            // The setup header starts with the app name, `Test`.
+            let mut primary = COMPILED_PRIMARY_HEADER;
+            key.header_cipher(HeaderStream::Primary)
+                .unwrap()
+                .apply(&mut primary);
+            assert_eq!(primary, *b"\x08\0\0\0T\0e\0s\0t\0");
+
+            // The file's location holds its size and its SHA-256.
+            let mut secondary = COMPILED_SECONDARY_HEADER;
+            key.header_cipher(HeaderStream::Secondary)
+                .unwrap()
+                .apply(&mut secondary);
+            assert_eq!(secondary[24..32], 6_u64.to_le_bytes());
+            assert_eq!(&secondary[40..], Sha256::digest(b"hello\n").as_slice());
+        }
+
+        #[test]
+        fn a_password_is_checked_whenever_files_are_encrypted() {
+            // Inno Setup sets the password flag whenever it encrypts, but an
+            // installer without the flag still has the password test.
+            let encryption_header = EncryptionHeader {
+                encryption_use: EncryptionUse::Files,
+                ..compiled_encryption_header()
+            };
+            let inno = InnoInner::with_header(
+                InnoVersion::new(7, 1, 1, 0),
+                Header::default(),
+                Some(encryption_header),
+            );
+
+            assert!(matches!(
+                DecryptionKey::derive("password", &inno),
+                Err(InnoError::IncorrectPassword)
+            ));
+            assert!(matches!(
+                DecryptionKey::derive("pässwörd", &inno),
+                Ok(Some(_))
+            ));
+        }
+
+        #[test]
+        fn a_password_is_ignored_by_an_installer_that_has_no_use_for_it() {
+            // Neither has a password or encrypts anything. Using the password
+            // would fail for both: the ANSI installer's codepage cannot hold
+            // it, and the other's encryption header asks for no iterations.
+            let installers = [
+                InnoInner::with_header(InnoVersion::new(5, 5, 0, 0), Header::default(), None),
+                InnoInner::with_header(
+                    InnoVersion::new(7, 1, 1, 0),
+                    Header::default(),
+                    Some(EncryptionHeader::default()),
+                ),
+            ];
+            for inno in &installers {
+                assert!(matches!(DecryptionKey::derive("🔑", inno), Ok(None)));
+            }
         }
     }
 }

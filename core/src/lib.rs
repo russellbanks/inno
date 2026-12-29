@@ -563,6 +563,47 @@ impl InnoInner {
     }
 }
 
+#[cfg(all(test, feature = "decrypt"))]
+impl InnoInner {
+    /// An installer with nothing but its header, for tests of what depends on
+    /// that alone.
+    pub(crate) fn with_header(
+        version: InnoVersion,
+        header: Header,
+        encryption_header: Option<EncryptionHeader>,
+    ) -> Self {
+        Self {
+            setup_loader: SetupLoader::default(),
+            version,
+            encryption_header,
+            header,
+            languages: Vec::new(),
+            messages: Vec::new(),
+            permissions: Vec::new(),
+            type_entries: Vec::new(),
+            components: Vec::new(),
+            tasks: Vec::new(),
+            directories: Vec::new(),
+            is_sig_keys: Vec::new(),
+            files: Vec::new(),
+            icons: Vec::new(),
+            ini_entries: Vec::new(),
+            registry_entries: Vec::new(),
+            delete_entries: Vec::new(),
+            uninstall_delete_entries: Vec::new(),
+            run_entries: Vec::new(),
+            uninstall_run_entries: Vec::new(),
+            wizard: Wizard::default(),
+            file_locations: Vec::new(),
+            codepage: if version.is_unicode() {
+                UTF_16LE
+            } else {
+                WINDOWS_1252
+            },
+        }
+    }
+}
+
 pub struct Inno<R: Read + Seek> {
     reader: R,
     /// The `.bin` files beside the installer, when its data is not in the

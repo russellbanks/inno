@@ -1376,6 +1376,17 @@ impl Header {
     }
 }
 
+#[cfg(all(test, feature = "decrypt"))]
+impl Header {
+    /// Gives the header the hash and salt that installers before 6.4 check a
+    /// password against.
+    pub(crate) fn with_password_hash(mut self, hash: Checksum, salt: [u8; 8]) -> Self {
+        self.password_hash = Some(hash);
+        self.password_salt = Some(salt);
+        self
+    }
+}
+
 /// Decodes the compression byte of a 4.1.5 to 4.2.5 header, before 4.2.6 gave
 /// [`Compression`] its current order. 4.2.5 stores `Stored` where earlier
 /// versions store `Zlib`, matching innoextract's `stored_compression_method_0`

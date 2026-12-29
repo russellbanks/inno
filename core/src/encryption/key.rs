@@ -15,9 +15,9 @@ mod with_decrypt {
         hchacha,
     };
     use encoding_rs::{
-        BIG5, EUC_KR, Encoding, GBK, SHIFT_JIS, UTF_16LE, WINDOWS_874, WINDOWS_1250, WINDOWS_1251,
-        WINDOWS_1252, WINDOWS_1253, WINDOWS_1254, WINDOWS_1255, WINDOWS_1256, WINDOWS_1257,
-        WINDOWS_1258,
+        BIG5, EUC_KR, Encoding, GBK, SHIFT_JIS, UTF_8, UTF_16LE, WINDOWS_874, WINDOWS_1250,
+        WINDOWS_1251, WINDOWS_1252, WINDOWS_1253, WINDOWS_1254, WINDOWS_1255, WINDOWS_1256,
+        WINDOWS_1257, WINDOWS_1258,
     };
     use md5::{Digest, Md5};
     use sha1::Sha1;
@@ -95,16 +95,14 @@ mod with_decrypt {
         }
 
         /// Derives the key for a parsed installer, checking the password
-        /// against the installer's own check if it has one, as every
-        /// installer from 6.4 that has a password or encrypts does.
+        /// against the hash or test value the installer records.
         ///
         /// Returns `None` if the installer encrypts nothing, in which case
         /// there is nothing to decrypt even with the right password.
         ///
         /// # Errors
         ///
-        /// Returns [`InnoError::IncorrectPassword`] if the installer can check
-        /// the password and it is wrong.
+        /// Returns [`InnoError::IncorrectPassword`] if the password is wrong.
         pub fn derive(password: &str, inno: &InnoInner) -> InnoResult<Option<Self>> {
             let version = inno.version();
             let header = inno.header();
@@ -137,22 +135,18 @@ mod with_decrypt {
                     return Ok(None);
                 }
 
-                let password = if password_protected {
-                    // An ANSI installer hashed the password in the codepage of
-                    // the machine that compiled it, which it does not record,
-                    // so each likely one is tried until the hash matches.
-                    encode_matching_password(
-                        password,
-                        password_codepages(inno),
-                        header.password_hash(),
-                        header.password_salt(),
-                    )
-                    .ok_or(InnoError::IncorrectPassword)?
-                } else {
-                    // Inno Setup refuses to encrypt without a password, so
-                    // this is a malformed installer; the codepage is a guess.
-                    encode_password(password, inno.codepage).ok_or(InnoError::IncorrectPassword)?
-                };
+                // The compiler writes the hash whenever it has a password,
+                // which it needs in order to encrypt. An ANSI installer hashed
+                // the password in the codepage of the machine that compiled
+                // it, which it does not record, so each likely one is tried
+                // until the hash matches.
+                let password = encode_matching_password(
+                    password,
+                    password_codepages(inno),
+                    header.password_hash(),
+                    header.password_salt(),
+                )
+                .ok_or(InnoError::IncorrectPassword)?;
 
                 Ok(encrypted.then(|| Self::Arc4(password)))
             }
@@ -329,8 +323,9 @@ mod with_decrypt {
     }
 
     /// The Windows ANSI codepages, which an installer's password may have been
-    /// hashed in when its languages do not say.
-    const ANSI_CODEPAGES: [&Encoding; 14] = [
+    /// hashed in when its languages do not say. UTF-8 is the ANSI codepage of
+    /// a machine with "Use Unicode UTF-8 for worldwide language support" on.
+    const ANSI_CODEPAGES: [&Encoding; 15] = [
         WINDOWS_1252,
         WINDOWS_1250,
         WINDOWS_1251,
@@ -345,6 +340,7 @@ mod with_decrypt {
         GBK,
         EUC_KR,
         BIG5,
+        UTF_8,
     ];
 
     /// Returns the encodings to try a password in for an installer before
@@ -450,8 +446,24 @@ mod with_decrypt {
             encryption::{EncryptionHeader, EncryptionNonce, EncryptionUse},
             entry::Checksum,
             error::{HeaderStream, InnoError},
-            version::InnoVersion,
+            header::HeaderFlags,
+            version::{InnoVersion, VersionVariant},
         };
+
+        const SALT: [u8; 8] = *b"saltsalt";
+
+        /// Returns the hash that installers from 5.3.9 to 6.3 check a password
+        /// against.
+        fn salted_sha1(password: &[u8]) -> Checksum {
+            Checksum::new_sha1(
+                Sha1::new()
+                    .chain_update(b"PasswordCheckHash")
+                    .chain_update(SALT)
+                    .chain_update(password)
+                    .finalize()
+                    .into(),
+            )
+        }
 
         fn key(base_nonce: EncryptionNonce) -> DecryptionKey {
             DecryptionKey::XChaCha20 {
@@ -601,27 +613,15 @@ mod with_decrypt {
 
         #[test]
         fn the_password_is_tried_in_each_codepage_until_its_hash_matches() {
-            let salt = *b"saltsalt";
-            let hash = |password: &[u8]| {
-                Checksum::new_sha1(
-                    Sha1::new()
-                        .chain_update(b"PasswordCheckHash")
-                        .chain_update(salt)
-                        .chain_update(password)
-                        .finalize()
-                        .into(),
-                )
-            };
-
             // Compiled on a Russian system, in an installer whose own codepage
             // is Windows-1252: 1252 cannot hold the password and 1250 hashes it
             // differently, so 1251 is the one that matches.
-            let russian = hash(&[0xEF, 0xE0, 0xF0, 0xEE, 0xEB, 0xFC]);
+            let russian = salted_sha1(&[0xEF, 0xE0, 0xF0, 0xEE, 0xEB, 0xFC]);
             let encoded = encode_matching_password(
                 "пароль",
                 [WINDOWS_1252, WINDOWS_1250, WINDOWS_1251],
                 Some(russian),
-                Some(&salt),
+                Some(&SALT),
             );
             assert_eq!(
                 encoded.unwrap().as_slice(),
@@ -629,17 +629,17 @@ mod with_decrypt {
             );
 
             // Bytes valid in two codepages are kept only where the hash agrees.
-            let latin2 = hash(&[0xB9]);
+            let latin2 = salted_sha1(&[0xB9]);
             let encoded = encode_matching_password(
                 "ą",
                 [WINDOWS_1257, WINDOWS_1250],
                 Some(latin2),
-                Some(&salt),
+                Some(&SALT),
             );
             assert_eq!(encoded.unwrap().as_slice(), [0xB9]);
 
             assert!(
-                encode_matching_password("пароль", [WINDOWS_1252], Some(russian), Some(&salt))
+                encode_matching_password("пароль", [WINDOWS_1252], Some(russian), Some(&SALT))
                     .is_none()
             );
         }
@@ -750,25 +750,56 @@ mod with_decrypt {
         #[test]
         fn a_password_is_checked_whenever_files_are_encrypted() {
             // Inno Setup sets the password flag whenever it encrypts, but an
-            // installer without the flag still has the password test.
+            // installer without the flag still has the password test, or
+            // before 6.4 the hash.
             let encryption_header = EncryptionHeader {
                 encryption_use: EncryptionUse::Files,
                 ..compiled_encryption_header()
             };
-            let inno = InnoInner::with_header(
-                InnoVersion::new(7, 1, 1, 0),
-                Header::default(),
-                Some(encryption_header),
+            let mut before_6_4 = Header::default().with_password_hash(
+                salted_sha1(&encode_password("pässwörd", UTF_16LE).unwrap()),
+                SALT,
             );
+            before_6_4.flags = HeaderFlags::ENCRYPTION_USED;
 
-            assert!(matches!(
-                DecryptionKey::derive("password", &inno),
-                Err(InnoError::IncorrectPassword)
-            ));
-            assert!(matches!(
-                DecryptionKey::derive("pässwörd", &inno),
-                Ok(Some(_))
-            ));
+            let installers = [
+                InnoInner::with_header(
+                    InnoVersion::new(7, 1, 1, 0),
+                    Header::default(),
+                    Some(encryption_header),
+                ),
+                InnoInner::with_header(
+                    InnoVersion::new_with_variant(5, 5, 9, 0, VersionVariant::UNICODE),
+                    before_6_4,
+                    None,
+                ),
+            ];
+            for inno in &installers {
+                assert!(matches!(
+                    DecryptionKey::derive("password", inno),
+                    Err(InnoError::IncorrectPassword)
+                ));
+                assert!(matches!(
+                    DecryptionKey::derive("pässwörd", inno),
+                    Ok(Some(_))
+                ));
+            }
+        }
+
+        #[test]
+        fn a_password_hashed_as_utf_8_is_found() {
+            // An ANSI installer compiled on a machine whose ANSI codepage is
+            // UTF-8.
+            let mut header =
+                Header::default().with_password_hash(salted_sha1("пароль".as_bytes()), SALT);
+            header.flags = HeaderFlags::PASSWORD | HeaderFlags::ENCRYPTION_USED;
+            let inno = InnoInner::with_header(InnoVersion::new(5, 5, 9, 0), header, None);
+
+            let Ok(Some(DecryptionKey::Arc4(password))) = DecryptionKey::derive("пароль", &inno)
+            else {
+                panic!("the password was not found");
+            };
+            assert_eq!(password.as_slice(), "пароль".as_bytes());
         }
 
         #[test]

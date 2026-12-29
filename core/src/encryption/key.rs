@@ -130,6 +130,14 @@ mod with_decrypt {
 
                 Ok(encrypted.then_some(key))
             } else {
+                let encrypted = header.flags.contains(HeaderFlags::ENCRYPTION_USED);
+
+                // The password goes unused, and the installer's codepage may
+                // not be able to hold it.
+                if !password_protected && !encrypted {
+                    return Ok(None);
+                }
+
                 let password = if password_protected {
                     // An ANSI installer hashed the password in the codepage of
                     // the machine that compiled it, which it does not record,
@@ -147,10 +155,7 @@ mod with_decrypt {
                     encode_password(password, inno.codepage).ok_or(InnoError::IncorrectPassword)?
                 };
 
-                Ok(header
-                    .flags
-                    .contains(HeaderFlags::ENCRYPTION_USED)
-                    .then(|| Self::Arc4(password)))
+                Ok(encrypted.then(|| Self::Arc4(password)))
             }
         }
 

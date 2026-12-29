@@ -9,6 +9,9 @@ readme = "../README.md"
 license.workspace = true
 keywords = ["innosetup", "installer"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 bitflags = { version = "2", default-features = false }
 bzip2 = { version = "0.6", optional = true }

@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rest of that iteration, rather than each decoding the chunk up to it: for corrupt data that fails
   in the same place twice, and for a `.bin` slice that is missing or cut short. The error names the
   slice. ([#253], [#254])
+- docs.rs now shows the APIs behind the `extract`, `chrono` and `jiff` features, each marked with
+  the feature it needs. It used to build without features and leave them out. ([#260])
 
 ### Security
 
@@ -94,3 +96,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#253]: https://github.com/russellbanks/inno/pull/253
 [#254]: https://github.com/russellbanks/inno/pull/254
 [#255]: https://github.com/russellbanks/inno/pull/255
+[#260]: https://github.com/russellbanks/inno/pull/260

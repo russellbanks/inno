@@ -390,6 +390,15 @@ impl SetupLoader {
 }
 
 #[cfg(test)]
+impl Default for SetupLoader {
+    /// A loader that puts the setup data and file data at the start of the
+    /// file, for tests that need one but never read through it.
+    fn default() -> Self {
+        Self::new(tests::table(0, 0).as_slice()).unwrap()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::SetupLoader;
     use crate::error::InnoError;
@@ -401,7 +410,7 @@ mod tests {
 
     /// A revision 2 loader table, as Inno Setup 6.5 and later write it, with
     /// a correct checksum.
-    fn table(header_offset: i64, data_offset: i64) -> Vec<u8> {
+    pub(super) fn table(header_offset: i64, data_offset: i64) -> Vec<u8> {
         let mut table = b"rDlPtS\xCD\xE6\xD7{\x0B*".to_vec();
         table.extend_from_slice(&2_u32.to_le_bytes()); // revision
         table.extend_from_slice(&0_i64.to_le_bytes()); // minimum setup size

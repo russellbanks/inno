@@ -1,12 +1,22 @@
+#[cfg(feature = "decrypt")]
+mod arc4;
+mod cipher;
 mod encryption_use;
 mod kdf_salt;
+mod key;
 mod nonce;
 mod reader;
 
 use std::io::Read;
 
+#[cfg(feature = "decrypt")]
+pub(crate) use arc4::Arc4;
+pub(crate) use cipher::Cipher;
+#[cfg(feature = "extract")]
+pub(crate) use cipher::Decrypt;
 pub use encryption_use::EncryptionUse;
 pub use kdf_salt::KDFSalt;
+pub(crate) use key::DecryptionKey;
 pub use nonce::EncryptionNonce;
 use zerocopy::LE;
 
@@ -71,17 +81,31 @@ impl EncryptionHeader {
         if crc32 != actual_crc32 {
             return Err(InnoError::ChecksumMismatch {
                 location: "Encryption header",
-                inner: ChecksumMismatchError::new_adler32(crc32, actual_crc32),
+                inner: ChecksumMismatchError::new_crc32(crc32, actual_crc32),
             });
         }
 
         Ok(encryption_header)
     }
 
+    /// Returns what the installer encrypts.
+    ///
+    /// Installers before 6.5 do not store this, and could only encrypt files,
+    /// so for them it is [`EncryptionUse::Files`] if
+    /// [`HeaderFlags::ENCRYPTION_USED`] is set.
+    ///
+    /// [`HeaderFlags::ENCRYPTION_USED`]: crate::header::HeaderFlags::ENCRYPTION_USED
+    #[doc(alias = "EncryptionUse")]
     #[must_use]
     #[inline]
     pub const fn encryption_use(&self) -> EncryptionUse {
         self.encryption_use
+    }
+
+    /// Records that files are encrypted, for a 6.4 installer, whose header
+    /// says so with a flag rather than here.
+    pub(crate) const fn set_files_encrypted(&mut self) {
+        self.encryption_use = EncryptionUse::Files;
     }
 
     #[must_use]

@@ -2,7 +2,9 @@ use std::{cmp::min, io};
 
 use zerocopy::LE;
 
-use crate::{ReadBytesExt, entry::checksum::ChecksumMismatchError, error::InnoError};
+use crate::{
+    ReadBytesExt, encryption::Cipher, entry::checksum::ChecksumMismatchError, error::InnoError,
+};
 
 pub const INNO_BLOCK_SIZE: u16 = 4 * 1024;
 
@@ -26,12 +28,17 @@ pub struct InnoBlockReader<R: io::Read> {
 
     /// The total number of bytes produced.
     total_out: usize,
+
+    /// Decrypts each block once its checksum has passed, in an installer whose
+    /// setup data is encrypted. One keystream runs through every block.
+    cipher: Option<Cipher>,
 }
 
 impl<R: io::Read> InnoBlockReader<R> {
-    /// Creates a new `InnoBlockReader` from the given reader.
+    /// Creates a new `InnoBlockReader` from the given reader, which decrypts
+    /// each block with `cipher` if there is one.
     #[must_use]
-    pub const fn new(reader: R) -> Self {
+    pub const fn new(reader: R, cipher: Option<Cipher>) -> Self {
         Self {
             inner: reader,
             buffer: [0; INNO_BLOCK_SIZE as usize],
@@ -39,6 +46,7 @@ impl<R: io::Read> InnoBlockReader<R> {
             length: 0,
             total_in: 0,
             total_out: 0,
+            cipher,
         }
     }
 
@@ -119,6 +127,12 @@ impl<R: io::Read> InnoBlockReader<R> {
                     inner: ChecksumMismatchError::new_crc32(block_crc32, actual_crc32),
                 },
             ));
+        }
+
+        // The checksum covers the encrypted bytes.
+        // https://github.com/jrsoftware/issrc/blob/is-7_1_1/Projects/Src/Compression.Base.pas#L488
+        if let Some(cipher) = &mut self.cipher {
+            cipher.apply(&mut self.buffer[..length]);
         }
 
         self.length = length;
@@ -209,7 +223,7 @@ mod tests {
         let mut data = block(&first);
         data.extend_from_slice(&block(&second));
 
-        let mut reader = InnoBlockReader::new(WindowedReader::new(data));
+        let mut reader = InnoBlockReader::new(WindowedReader::new(data), None);
 
         let mut out = Vec::new();
         reader.read_to_end(&mut out).expect("short reads are legal");
@@ -229,7 +243,7 @@ mod tests {
         let mut data = block(&first);
         data.extend_from_slice(&block(&last));
 
-        let mut reader = InnoBlockReader::new(WindowedReader::new(data));
+        let mut reader = InnoBlockReader::new(WindowedReader::new(data), None);
 
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
@@ -251,7 +265,7 @@ mod tests {
         corrupt[0] ^= 0xFF;
         data.extend_from_slice(&corrupt);
 
-        let mut reader = InnoBlockReader::new(WindowedReader::new(data));
+        let mut reader = InnoBlockReader::new(WindowedReader::new(data), None);
 
         let mut out = vec![0; INNO_BLOCK_SIZE as usize];
         reader
@@ -274,5 +288,34 @@ mod tests {
         // on the way to failing, so there is nothing left and this reports a
         // clean end; the point is that it reports at all.
         assert_eq!(reader.read(&mut more).unwrap(), 0);
+    }
+
+    #[cfg(feature = "decrypt")]
+    #[test]
+    fn encrypted_blocks_share_one_keystream_and_are_checked_before_decrypting() {
+        use crate::encryption::{Arc4, Cipher};
+
+        let plaintext = (0..INNO_BLOCK_SIZE as usize * 2 + 100)
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+
+        // Setup data is encrypted as one stream, then split into blocks whose
+        // checksums cover the encrypted bytes.
+        let mut ciphertext = plaintext.clone();
+        Arc4::new(b"key").apply_keystream(&mut ciphertext);
+        let data = ciphertext
+            .chunks(INNO_BLOCK_SIZE as usize)
+            .flat_map(block)
+            .collect::<Vec<_>>();
+
+        let cipher = Cipher::Arc4(Box::new(Arc4::new(b"key")));
+        let mut reader = InnoBlockReader::new(WindowedReader::new(data), Some(cipher));
+
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap();
+        assert!(
+            out == plaintext,
+            "the decrypted blocks differ from the plaintext"
+        );
     }
 }

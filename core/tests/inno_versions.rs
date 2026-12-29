@@ -107,7 +107,12 @@ fn inno_versions(
 ) -> Result<(), Box<dyn Error>> {
     let inno_bytes = download_inno_version(version)?;
 
-    Inno::new(Cursor::new(inno_bytes))?;
+    Inno::new(Cursor::new(&inno_bytes))?;
+
+    // None of these has a password, so one given is ignored, even where an
+    // ANSI installer's codepage can't hold it.
+    #[cfg(feature = "decrypt")]
+    Inno::with_password(Cursor::new(&inno_bytes), "🔑")?;
 
     Ok(())
 }

@@ -2,6 +2,7 @@ use std::io::{self, Read, Seek};
 
 use crate::{
     Source,
+    encryption::DecryptionKey,
     error::InnoResult,
     read::{
         DataSource, NotGot,
@@ -59,7 +60,7 @@ impl<S: DataSource> DataSource for Watched<S> {
 
 pub(super) enum FilesReader<'reader, R: Read + Seek> {
     Source(Option<Watched<Source<'reader, R>>>),
-    Chunk(Option<DataChunkReader<Watched<Source<'reader, R>>>>),
+    Chunk(Option<Box<DataChunkReader<Watched<Source<'reader, R>>>>>),
 }
 
 impl<R: Read + Seek> FilesReader<'_, R> {
@@ -67,7 +68,7 @@ impl<R: Read + Seek> FilesReader<'_, R> {
         if let Self::Chunk(reader) = self
             && let Some(reader) = reader.take()
         {
-            let reader = reader.into_inner().into_inner();
+            let reader = reader.into_inner();
             *self = FilesReader::Source(Some(reader));
         }
 
@@ -76,18 +77,26 @@ impl<R: Read + Seek> FilesReader<'_, R> {
 
     /// Opens `chunk`. If that fails, the source stays here to open the next
     /// one with, as [`DataChunkReader::new`] describes.
-    pub(super) fn to_chunk_mut(&mut self, chunk: &Chunk) -> InnoResult<&mut Self> {
+    pub(super) fn to_chunk_mut(
+        &mut self,
+        chunk: &Chunk,
+        key: Option<&DecryptionKey>,
+    ) -> InnoResult<&mut Self> {
         if let Self::Source(source) = self {
-            let chunk_reader = DataChunkReader::new(source, chunk)?;
-            *self = FilesReader::Chunk(Some(chunk_reader));
+            let chunk_reader = DataChunkReader::new(source, chunk, key)?;
+            *self = FilesReader::Chunk(Some(Box::new(chunk_reader)));
         }
 
         Ok(self)
     }
 
-    pub(super) fn reinitialize(&mut self, chunk: &Chunk) -> InnoResult<&mut Self> {
+    pub(super) fn reinitialize(
+        &mut self,
+        chunk: &Chunk,
+        key: Option<&DecryptionKey>,
+    ) -> InnoResult<&mut Self> {
         self.to_source_mut();
-        self.to_chunk_mut(chunk)
+        self.to_chunk_mut(chunk, key)
     }
 
     /// Whether, and why, reading the installer's data failed to deliver since
@@ -95,7 +104,7 @@ impl<R: Read + Seek> FilesReader<'_, R> {
     pub(super) fn not_got(&self) -> Option<NotGot> {
         match self {
             Self::Source(Some(source)) => source.not_got.clone(),
-            Self::Chunk(Some(reader)) => reader.get_ref().get_ref().not_got.clone(),
+            Self::Chunk(Some(reader)) => reader.get_ref().get_ref().get_ref().not_got.clone(),
             Self::Source(None) | Self::Chunk(None) => Some(NotGot::Failed),
         }
     }

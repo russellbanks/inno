@@ -25,10 +25,16 @@ anstream = "1.0.0"
 anyhow = "1.0.100"
 clap = { version = "4.5.60", features = ["derive"] }
 crossterm = "0.29.0"
+# Not used directly. Cargo unifies features, so this makes `inno` decompress with zlib-rs, which is
+# faster than flate2's default backend, without choosing a backend for the library's other users.
+flate2 = { version = "1.0.29", features = ["zlib-rs"] }
 indicatif = "0.18"
 inno = { version = "0.7.6", path = "core", features = ["chrono", "decrypt", "extract"] }
 ratatui = { version = "0.29.0", default-features = false, features = ["crossterm"] }
 regex = "1.12.3"
+
+[package.metadata.cargo-machete]
+ignored = ["flate2"]
 
 [profile.release]
 codegen-units = 1

@@ -62,7 +62,38 @@ impl ImageResourceDirectoryEntry {
         }
     }
 
-    pub const fn file_offset(self, resource_offset: u32) -> u32 {
-        self.data_offset() + resource_offset
+    /// Returns the file offset of the associated table or data, where `resource_offset` is the file
+    /// offset of the resource directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file offset does not fit in a `u32`.
+    pub fn file_offset(self, resource_offset: u32) -> io::Result<u32> {
+        self.data_offset()
+            .checked_add(resource_offset)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("a resource entry has a file offset past {:#X}", u32::MAX),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+
+    use super::ImageResourceDirectoryEntry;
+
+    #[test]
+    fn a_file_offset_past_u32_max_is_an_error() {
+        let entry = ImageResourceDirectoryEntry {
+            name_or_id: 0.into(),
+            offset_to_data_or_directory: 0x2000.into(),
+        };
+
+        let error = entry.file_offset(0xFFFF_F000).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 }

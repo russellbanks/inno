@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   setup loader table that gives a negative header or data offset is now refused, so `Inno::new`
   fails with `NotInnoFile`; a negative header offset used to be read as its absolute value. A
   chunk offset that overflows when added to the data offset is now an `InvalidData` error. ([#252])
+- A crafted installer can no longer make `Inno::new` panic while it looks for the setup loader table.
+  A resource entry that holds data where a directory is expected, and section or resource offsets
+  that add up to more than a `u32` can hold, now make it fail with `NotInnoFile`. The offsets used to
+  panic in debug builds and wrap in release builds. ([#213])
 - A crafted installer can no longer abort the process through `files` or `filtered_files` by
   claiming a file size that its data does not back. These iterators set aside memory for a file's
   whole claimed size before reading any of it, and an allocation that fails aborts the process.
@@ -114,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#255])
 
 [Unreleased]: https://github.com/russellbanks/inno/compare/v0.7.6...HEAD
+[#213]: https://github.com/russellbanks/inno/issues/213
 [#223]: https://github.com/russellbanks/inno/pull/223
 [#226]: https://github.com/russellbanks/inno/pull/226
 [#227]: https://github.com/russellbanks/inno/pull/227

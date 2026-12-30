@@ -183,7 +183,7 @@ impl SetupLoader {
             ))
         })?;
 
-        let loader_data_entry_offset = loader_directory.file_offset(resource_directory_offset);
+        let loader_data_entry_offset = loader_directory.file_offset(resource_directory_offset)?;
         reader.seek(SeekFrom::Start(loader_data_entry_offset.into()))?;
 
         let loader_data_entry = reader.read_t::<ImageResourceDataEntry>()?;

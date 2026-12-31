@@ -4,7 +4,7 @@ use encoding_rs::Encoding;
 use zerocopy::LE;
 
 use super::Language;
-use crate::{ReadBytesExt, string::PascalString};
+use crate::ReadBytesExt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Message<'message, 'language> {
@@ -46,7 +46,7 @@ impl<'message, 'language> Message<'message, 'language> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MessageEntry {
     name: Option<String>,
-    value: Option<PascalString>,
+    value: Option<String>,
     language_index: i32,
 }
 
@@ -64,7 +64,7 @@ impl MessageEntry {
             ..Self::default()
         };
 
-        message.value = reader.read_pascal_string()?;
+        let value = reader.read_pascal_string()?;
 
         message.language_index = reader.read_i32::<LE>()?;
 
@@ -76,9 +76,7 @@ impl MessageEntry {
             codepage
         };
 
-        if let Some(value) = &mut message.value {
-            value.decode(codepage);
-        }
+        message.value = value.map(|value| value.decoded(codepage).into_string());
 
         Ok(message)
     }
@@ -94,7 +92,7 @@ impl MessageEntry {
     #[must_use]
     #[inline]
     pub fn value(&self) -> Option<&str> {
-        self.value.as_ref().map(PascalString::as_str)
+        self.value.as_deref()
     }
 
     /// Returns the message's language index into the language entries.

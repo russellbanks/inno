@@ -8,14 +8,13 @@ use crate::{
     ReadBytesExt,
     entry::Condition,
     path::InnoPath,
-    string::PascalString,
     version::{InnoVersion, windows_version::WindowsVersionRange},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Directory {
     name: Option<String>,
-    permissions: Option<PascalString>,
+    permissions: Option<String>,
     attributes: u32,
     /// Index into the permission entry list
     permission: i16,
@@ -43,7 +42,7 @@ impl Directory {
         Condition::read(&mut reader, codepage, version)?;
 
         if ((4, 0, 11)..(4, 1, 0)).contains(&version) {
-            directory.permissions = reader.read_pascal_string()?;
+            directory.permissions = reader.read_binary_pascal_string()?;
         }
 
         if version >= (2, 0, 11) {
@@ -68,11 +67,13 @@ impl Directory {
         self.name.as_deref().map(InnoPath::new)
     }
 
-    /// Returns the permissions of the directory.
+    /// Returns the permissions of the directory, which versions from 4.0.11 to before 4.1 store.
+    ///
+    /// These are binary data, with a character from U+0000 to U+00FF for each byte.
     #[must_use]
     #[inline]
     pub fn permissions(&self) -> Option<&str> {
-        self.permissions.as_ref().map(PascalString::as_str)
+        self.permissions.as_deref()
     }
 
     /// Returns the attributes of the directory.
@@ -133,5 +134,29 @@ impl fmt::Debug for DirectoryFlags {
 impl fmt::Display for DirectoryFlags {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         bitflags::parser::to_writer(self, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use encoding_rs::WINDOWS_1252;
+
+    use super::Directory;
+    use crate::version::InnoVersion;
+
+    #[test]
+    fn permissions_are_a_character_per_byte() {
+        let mut bytes = vec![0; 5 * size_of::<u32>()]; // Name and condition
+        bytes.extend(b"\x03\0\0\0\x01\xBF\xFF");
+        bytes.extend([0; 64]); // The rest of the entry
+
+        let directory = Directory::read(
+            bytes.as_slice(),
+            WINDOWS_1252,
+            InnoVersion::new(4, 0, 11, 0),
+        )
+        .unwrap();
+
+        assert_eq!(directory.permissions(), Some("\u{01}\u{BF}\u{FF}"));
     }
 }

@@ -1,11 +1,7 @@
-use encoding_rs::Encoding;
-
-use crate::string::PascalString;
-
 #[derive(Clone, Eq, PartialEq)]
 pub struct DialogFont {
     /// The dialog font's name.
-    pub(crate) name: PascalString,
+    pub(crate) name: String,
 
     /// The font's size.
     pub(crate) size: u32,
@@ -25,11 +21,6 @@ pub struct DialogFont {
 }
 
 impl DialogFont {
-    /// Decodes the dialog font name using the specified codepage if it is not already decoded.
-    pub(crate) fn decode(&mut self, codepage: &'static Encoding) {
-        self.name.decode(codepage);
-    }
-
     /// Returns the dialog font's name.
     #[must_use]
     #[inline]
@@ -70,7 +61,7 @@ impl Default for DialogFont {
     /// <https://github.com/jrsoftware/issrc/blob/is-6_6_1/Projects/Src/Compiler.SetupCompiler.pas#L6330>
     fn default() -> Self {
         Self {
-            name: PascalString::from("Segoe UI"),
+            name: String::from("Segoe UI"),
             size: 9,
             standard_height: 0,
             base_scale_width: 7,

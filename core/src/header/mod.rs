@@ -535,56 +535,102 @@ impl Header {
     }
 
     pub fn decode(&mut self, codepage: &'static Encoding) {
+        /// Decodes the `strings`. Every other field has to be listed too, so that a new field
+        /// does not compile until it is in one list or the other.
         macro_rules! decode {
-            ( $( $field:ident ),* $(,)? ) => {
+            (
+                strings: { $( $string:ident ),* $(,)? }
+                others: { $( $other:ident ),* $(,)? }
+            ) => {
+                let Self { $( $string, )* $( $other: _, )* } = self;
+
                 $(
-                    if let Some(ref mut $field) = self.$field {
-                        $field.decode(codepage);
+                    if let Some(string) = $string {
+                        string.decode(codepage);
                     }
                 )*
             };
         }
 
         decode!(
-            app_name,
-            app_versioned_name,
-            app_id,
-            app_copyright,
-            app_publisher,
-            app_publisher_url,
-            app_support_phone,
-            app_support_url,
-            app_updates_url,
-            app_version,
-            default_dir_name,
-            default_group_name,
-            base_filename,
-            uninstall_files_dir,
-            uninstall_name,
-            uninstall_icon,
-            app_mutex,
-            default_user_name,
-            default_user_organisation,
-            default_serial,
-            app_readme_file,
-            app_contact,
-            app_comments,
-            app_modify_path,
-            create_uninstall_registry_key,
-            uninstallable,
-            close_applications_filter,
-            setup_mutex,
-            changes_environment,
-            changes_associations,
-            architectures_allowed_expr,
-            architectures_install_in_64_bit_mode_expr,
-            close_applications_filter_excludes,
-            seven_zip_library_name,
-            use_previous_app_dir,
-            use_previous_group,
-            use_previous_setup_type,
-            use_previous_tasks,
-            use_previous_user_info,
+            strings: {
+                app_name,
+                app_versioned_name,
+                app_id,
+                app_copyright,
+                app_publisher,
+                app_publisher_url,
+                app_support_phone,
+                app_support_url,
+                app_updates_url,
+                app_version,
+                default_dir_name,
+                default_group_name,
+                base_filename,
+                uninstall_files_dir,
+                uninstall_name,
+                uninstall_icon,
+                app_mutex,
+                default_user_name,
+                default_user_organisation,
+                default_serial,
+                app_readme_file,
+                app_contact,
+                app_comments,
+                app_modify_path,
+                create_uninstall_registry_key,
+                uninstallable,
+                close_applications_filter,
+                setup_mutex,
+                changes_environment,
+                changes_associations,
+                architectures_allowed_expr,
+                architectures_install_in_64_bit_mode_expr,
+                close_applications_filter_excludes,
+                seven_zip_library_name,
+                use_previous_app_dir,
+                use_previous_group,
+                use_previous_setup_type,
+                use_previous_tasks,
+                use_previous_user_info,
+            }
+            others: {
+                flags,
+                uninstall_icon_name,
+                architectures_allowed,
+                architectures_disallowed,
+                architectures_install_in_64_bit_mode,
+                license_text,
+                info_before,
+                info_after,
+                uninstaller_signature,
+                compiled_code,
+                lead_bytes,
+                entry_counts,
+                compiled_code_version,
+                background_color,
+                background_color2,
+                wizard,
+                encryption_header,
+                password_hash,
+                password_salt,
+                extra_disk_space_required,
+                slices_per_disk,
+                install_verbosity,
+                uninstall_log_mode,
+                uninstall_style,
+                dir_exists_warning,
+                privileges_required,
+                privileges_required_overrides_allowed,
+                show_language_dialog,
+                language_detection,
+                compression,
+                signed_uninstaller_original_size,
+                signed_uninstaller_header_checksum,
+                disable_dir_page,
+                disable_program_group_page,
+                uninstall_display_size,
+            }
         );
     }
 
@@ -609,14 +655,16 @@ impl Header {
     #[doc(alias = "AppName")]
     #[must_use]
     pub fn app_name(&self) -> Option<&str> {
-        self.app_name.as_ref().map(PascalString::as_str)
+        self.app_name.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the versioned name of the application.
     #[doc(alias = "AppVerName")]
     #[must_use]
     pub fn app_versioned_name(&self) -> Option<&str> {
-        self.app_versioned_name.as_ref().map(PascalString::as_str)
+        self.app_versioned_name
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the ID of the application.
@@ -625,56 +673,60 @@ impl Header {
     #[doc(alias = "AppId")]
     #[must_use]
     pub fn app_id(&self) -> Option<&str> {
-        self.app_id.as_ref().map(PascalString::as_str)
+        self.app_id.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the copyright of the application.
     #[doc(alias = "AppCopyright")]
     #[must_use]
     pub fn app_copyright(&self) -> Option<&str> {
-        self.app_copyright.as_ref().map(PascalString::as_str)
+        self.app_copyright.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the publisher of the application.
     #[doc(alias = "AppPublisher")]
     #[must_use]
     pub fn app_publisher(&self) -> Option<&str> {
-        self.app_publisher.as_ref().map(PascalString::as_str)
+        self.app_publisher.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the URL of the publisher of the application.
     #[doc(alias = "AppPublisherURL")]
     #[must_use]
     pub fn app_publisher_url(&self) -> Option<&str> {
-        self.app_publisher_url.as_ref().map(PascalString::as_str)
+        self.app_publisher_url
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the support phone number for the application.
     #[doc(alias = "AppSupportPhone")]
     #[must_use]
     pub fn app_support_phone(&self) -> Option<&str> {
-        self.app_support_phone.as_ref().map(PascalString::as_str)
+        self.app_support_phone
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the support URL for the application.
     #[doc(alias = "AppSupportURL")]
     #[must_use]
     pub fn app_support_url(&self) -> Option<&str> {
-        self.app_support_url.as_ref().map(PascalString::as_str)
+        self.app_support_url.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the updates URL for the application.
     #[doc(alias = "AppUpdatesURL")]
     #[must_use]
     pub fn app_updates_url(&self) -> Option<&str> {
-        self.app_updates_url.as_ref().map(PascalString::as_str)
+        self.app_updates_url.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the version of the application.
     #[doc(alias = "AppVersion")]
     #[must_use]
     pub fn app_version(&self) -> Option<&str> {
-        self.app_version.as_ref().map(PascalString::as_str)
+        self.app_version.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the default directory the application is installed to, such as
@@ -684,14 +736,17 @@ impl Header {
     pub fn default_dir_name(&self) -> Option<InnoPath<'_>> {
         self.default_dir_name
             .as_ref()
-            .map(|name| InnoPath::new(name.as_str()))
+            .and_then(PascalString::as_str)
+            .map(InnoPath::new)
     }
 
     /// Returns the default group name for the application.
     #[doc(alias = "DefaultGroupName")]
     #[must_use]
     pub fn default_group_name(&self) -> Option<&str> {
-        self.default_group_name.as_ref().map(PascalString::as_str)
+        self.default_group_name
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the uninstallation icon name for the application.
@@ -705,7 +760,7 @@ impl Header {
     #[doc(alias = "BaseFileName")]
     #[must_use]
     pub fn base_filename(&self) -> Option<&str> {
-        self.base_filename.as_ref().map(PascalString::as_str)
+        self.base_filename.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the directory the uninstaller's files are stored in, such as
@@ -715,35 +770,38 @@ impl Header {
     pub fn uninstall_files_dir(&self) -> Option<InnoPath<'_>> {
         self.uninstall_files_dir
             .as_ref()
-            .map(|dir| InnoPath::new(dir.as_str()))
+            .and_then(PascalString::as_str)
+            .map(InnoPath::new)
     }
 
     /// Returns the uninstaller name for the application.
     #[doc(alias = "UninstallDisplayName")]
     #[must_use]
     pub fn uninstall_name(&self) -> Option<&str> {
-        self.uninstall_name.as_ref().map(PascalString::as_str)
+        self.uninstall_name.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the uninstaller icon for the application.
     #[doc(alias = "UninstallDisplayIcon")]
     #[must_use]
     pub fn uninstall_icon(&self) -> Option<&str> {
-        self.uninstall_icon.as_ref().map(PascalString::as_str)
+        self.uninstall_icon.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the application mutex name.
     #[doc(alias = "AppMutex")]
     #[must_use]
     pub fn app_mutex(&self) -> Option<&str> {
-        self.app_mutex.as_ref().map(PascalString::as_str)
+        self.app_mutex.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the default user info name for the application.
     #[doc(alias = "DefaultUserInfoName")]
     #[must_use]
     pub fn default_user_name(&self) -> Option<&str> {
-        self.default_user_name.as_ref().map(PascalString::as_str)
+        self.default_user_name
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the default user organization for the application.
@@ -752,42 +810,42 @@ impl Header {
     pub fn default_user_organization(&self) -> Option<&str> {
         self.default_user_organisation
             .as_ref()
-            .map(PascalString::as_str)
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the default serial number for the application.
     #[doc(alias = "DefaultUserInfoSerial")]
     #[must_use]
     pub fn default_serial(&self) -> Option<&str> {
-        self.default_serial.as_ref().map(PascalString::as_str)
+        self.default_serial.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the name of the application `ReadMe` file.
     #[doc(alias = "AppReadmeFile")]
     #[must_use]
     pub fn app_readme_file(&self) -> Option<&str> {
-        self.app_readme_file.as_ref().map(PascalString::as_str)
+        self.app_readme_file.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the application contact.
     #[doc(alias = "AppContact")]
     #[must_use]
     pub fn app_contact(&self) -> Option<&str> {
-        self.app_contact.as_ref().map(PascalString::as_str)
+        self.app_contact.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the application comments.
     #[doc(alias = "AppComments")]
     #[must_use]
     pub fn app_comments(&self) -> Option<&str> {
-        self.app_comments.as_ref().map(PascalString::as_str)
+        self.app_comments.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns the application modify path.
     #[doc(alias = "AppModifyPath")]
     #[must_use]
     pub fn app_modify_path(&self) -> Option<&str> {
-        self.app_modify_path.as_ref().map(PascalString::as_str)
+        self.app_modify_path.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns `true` if the application creates an uninstallation registry key.
@@ -796,7 +854,8 @@ impl Header {
     pub fn create_uninstall_registry_key(&self) -> bool {
         self.create_uninstall_registry_key
             .as_ref()
-            .is_some_and(|create| YesNoStr::new(create.as_str()).as_bool())
+            .and_then(PascalString::as_str)
+            .is_some_and(|create| YesNoStr::new(create).as_bool())
     }
 
     /// Returns `true` if the application is uninstallable.
@@ -805,7 +864,8 @@ impl Header {
     pub fn is_uninstallable(&self) -> bool {
         self.uninstallable
             .as_ref()
-            .is_some_and(|uninstallable| YesNoStr::new(uninstallable.as_str()).as_bool())
+            .and_then(PascalString::as_str)
+            .is_some_and(|uninstallable| YesNoStr::new(uninstallable).as_bool())
     }
 
     /// Returns the close applications filter.
@@ -814,14 +874,15 @@ impl Header {
     pub fn close_applications_filter(&self) -> bool {
         self.close_applications_filter
             .as_ref()
-            .is_some_and(|close| YesNoStr::new(close.as_str()).as_bool())
+            .and_then(PascalString::as_str)
+            .is_some_and(|close| YesNoStr::new(close).as_bool())
     }
 
     /// Returns the name of the setup mutex.
     #[doc(alias = "SetupMutex")]
     #[must_use]
     pub fn setup_mutex(&self) -> Option<&str> {
-        self.setup_mutex.as_ref().map(PascalString::as_str)
+        self.setup_mutex.as_ref().and_then(PascalString::as_str)
     }
 
     /// Returns `true` if the application installation changes the environment.
@@ -830,7 +891,8 @@ impl Header {
     pub fn changes_environment(&self) -> bool {
         self.changes_environment
             .as_ref()
-            .is_some_and(|close| YesNoStr::new(close.as_str()).as_bool())
+            .and_then(PascalString::as_str)
+            .is_some_and(|close| YesNoStr::new(close).as_bool())
     }
 
     /// Returns `true` if the application installation changes file associations.
@@ -839,7 +901,8 @@ impl Header {
     pub fn changes_associations(&self) -> bool {
         self.changes_associations
             .as_ref()
-            .is_some_and(|close| YesNoStr::new(close.as_str()).as_bool())
+            .and_then(PascalString::as_str)
+            .is_some_and(|close| YesNoStr::new(close).as_bool())
     }
 
     /// Returns the architectures of the systems that the installer is allowed to install on.
@@ -848,8 +911,9 @@ impl Header {
     pub fn architectures_allowed(&self) -> Architecture {
         self.architectures_allowed_expr
             .as_ref()
+            .and_then(PascalString::as_str)
             .map_or(self.architectures_allowed, |expr| {
-                let (allowed, _disallowed) = Architecture::from_expression(expr.as_str());
+                let (allowed, _disallowed) = Architecture::from_expression(expr);
                 allowed
             })
     }
@@ -859,8 +923,9 @@ impl Header {
     pub fn architectures_disallowed(&self) -> Architecture {
         self.architectures_allowed_expr
             .as_ref()
+            .and_then(PascalString::as_str)
             .map_or(self.architectures_disallowed, |expr| {
-                let (_allowed, disallowed) = Architecture::from_expression(expr.as_str());
+                let (_allowed, disallowed) = Architecture::from_expression(expr);
                 disallowed
             })
     }
@@ -876,8 +941,9 @@ impl Header {
     pub fn architectures_install_in_64_bit_mode(&self) -> Architecture {
         self.architectures_install_in_64_bit_mode_expr
             .as_ref()
+            .and_then(PascalString::as_str)
             .map_or(self.architectures_install_in_64_bit_mode, |expr| {
-                let (allowed, _disallowed) = Architecture::from_expression(expr.as_str());
+                let (allowed, _disallowed) = Architecture::from_expression(expr);
                 allowed
             })
     }
@@ -888,7 +954,7 @@ impl Header {
     pub fn close_applications_filter_excludes(&self) -> Option<&str> {
         self.close_applications_filter_excludes
             .as_ref()
-            .map(PascalString::as_str)
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the 7-zip library name.
@@ -897,7 +963,7 @@ impl Header {
     pub fn seven_zip_library_name(&self) -> Option<&str> {
         self.seven_zip_library_name
             .as_ref()
-            .map(PascalString::as_str)
+            .and_then(PascalString::as_str)
     }
 
     #[cfg(test)]
@@ -909,14 +975,18 @@ impl Header {
     #[doc(alias = "UsePreviousAppDir")]
     #[must_use]
     pub fn use_previous_app_dir(&self) -> Option<&str> {
-        self.use_previous_app_dir.as_ref().map(PascalString::as_str)
+        self.use_previous_app_dir
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns whether to use the previous group.
     #[doc(alias = "UsePreviousGroup")]
     #[must_use]
     pub fn use_previous_group(&self) -> Option<&str> {
-        self.use_previous_group.as_ref().map(PascalString::as_str)
+        self.use_previous_group
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns whether to use the previous setup type.
@@ -925,14 +995,16 @@ impl Header {
     pub fn use_previous_setup_type(&self) -> Option<&str> {
         self.use_previous_setup_type
             .as_ref()
-            .map(PascalString::as_str)
+            .and_then(PascalString::as_str)
     }
 
     /// Returns whether to use the previous setup type.
     #[doc(alias = "UsePreviousTasks")]
     #[must_use]
     pub fn use_previous_tasks(&self) -> Option<&str> {
-        self.use_previous_tasks.as_ref().map(PascalString::as_str)
+        self.use_previous_tasks
+            .as_ref()
+            .and_then(PascalString::as_str)
     }
 
     /// Returns whether to use the previous user info
@@ -941,7 +1013,7 @@ impl Header {
     pub fn use_previous_user_info(&self) -> Option<&str> {
         self.use_previous_user_info
             .as_ref()
-            .map(PascalString::as_str)
+            .and_then(PascalString::as_str)
     }
 
     /// Returns the license text.

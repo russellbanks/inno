@@ -1,9 +1,11 @@
 mod dialog_font;
+mod language_id;
 
 use std::{fmt, io};
 
 pub use dialog_font::DialogFont;
 use encoding_rs::{Encoding, UTF_8, UTF_16LE, WINDOWS_1252};
+use language_id::default_codepage;
 use zerocopy::LE;
 
 use crate::{read::ReadBytesExt, string::PascalString, version::InnoVersion};
@@ -92,20 +94,17 @@ impl Language {
             reader.read_u32::<LE>()?
         };
 
+        let ansi_codepage = default_codepage(language.id);
+
         if version < (4, 2, 2) {
-            if let Ok(codepage) = u16::try_from(language.id)
-                && let Some(encoding) = codepage::to_encoding(codepage)
-            {
-                language.codepage = encoding;
-            }
+            language.codepage = ansi_codepage;
         } else if !version.is_unicode() {
+            // This is 0 if the script does not give one, or to offer the language on every system
             let codepage = reader.read_u32::<LE>()?;
-            if codepage != 0
-                && let Ok(codepage) = u16::try_from(codepage)
-                && let Some(encoding) = codepage::to_encoding(codepage)
-            {
-                language.codepage = encoding;
-            }
+            language.codepage = u16::try_from(codepage)
+                .ok()
+                .and_then(codepage::to_encoding)
+                .unwrap_or(ansi_codepage);
         } else {
             if version < (5, 3) {
                 reader.read_u32::<LE>()?;
@@ -146,9 +145,15 @@ impl Language {
             }
         }
 
-        language.license_text = decode_text(&license_text, codepage);
-        language.info_before = decode_text(&info_before, codepage);
-        language.info_after = decode_text(&info_after, codepage);
+        // Without a byte order mark, these are ANSI text even in a Unicode installer
+        let text_codepage = if version.is_unicode() {
+            ansi_codepage
+        } else {
+            codepage
+        };
+        language.license_text = decode_text(&license_text, text_codepage);
+        language.info_before = decode_text(&info_before, text_codepage);
+        language.info_after = decode_text(&info_after, text_codepage);
 
         language.dialog_font.size = reader.read_u32::<LE>()?;
 
@@ -300,17 +305,13 @@ impl Language {
 ///
 /// Inno Setup stores these as the bytes of the script's text file, whatever they are encoded in.
 /// From 5.3.5, when the language has a codepage, its Unicode compiler converts a text without a
-/// byte order mark from that codepage to UTF-16 with one.
+/// byte order mark from that codepage to UTF-16 with one. Otherwise, Setup shows such a text in the
+/// codepage of the system it runs on, so `codepage` is only the likeliest one.
 ///
 /// <https://github.com/jrsoftware/issrc/blob/is-6_4_3/Projects/Src/Compiler.SetupCompiler.pas#L2187>
 fn decode_text(text: &[u8], codepage: &'static Encoding) -> String {
     let encoding = if std::str::from_utf8(text).is_ok() {
         UTF_8
-    } else if codepage == UTF_16LE {
-        // Without a byte order mark, this is ANSI text even in a Unicode installer. Its codepage
-        // depends on the language ID, which is not looked up, so this is right only for Western
-        // European languages.
-        WINDOWS_1252
     } else {
         codepage
     };
@@ -377,6 +378,9 @@ impl Default for Language {
 
 #[cfg(test)]
 mod tests {
+    use encoding_rs::{
+        BIG5, Encoding, GBK, SHIFT_JIS, WINDOWS_1250, WINDOWS_1251, WINDOWS_1252, WINDOWS_1256,
+    };
     use rstest::rstest;
 
     use super::Language;
@@ -387,12 +391,22 @@ mod tests {
 
     /// Reads a language whose `Data` is `data`, and whose license and info texts are `text`.
     fn read(data: &[u8], text: &[u8], codepage: u32, version: InnoVersion) -> Language {
+        read_with_id(0x0409, data, text, codepage, version)
+    }
+
+    fn read_with_id(
+        id: u32,
+        data: &[u8],
+        text: &[u8],
+        codepage: u32,
+        version: InnoVersion,
+    ) -> Language {
         let mut bytes = vec![0; 6 * size_of::<u32>()]; // Names and fonts
         for string in [data, text, text, text] {
             bytes.extend(u32::try_from(string.len()).unwrap().to_le_bytes());
             bytes.extend(string);
         }
-        bytes.extend(1041_u32.to_le_bytes()); // Language ID
+        bytes.extend(id.to_le_bytes()); // Language ID
         if !version.is_unicode() {
             bytes.extend(codepage.to_le_bytes());
         }
@@ -460,6 +474,64 @@ mod tests {
         let language = Language::read(bytes.as_slice(), InnoVersion::new(4, 2, 1, 0)).unwrap();
 
         assert_eq!(language.language_name(), "é");
+    }
+
+    #[rstest]
+    #[case::russian(0x0419, b"\xCB\xE8\xF6\xE5\xED\xE7\xE8\xFF", "Лицензия")]
+    #[case::czech(0x0405, b"\xC8e\x9Atina", "Čeština")]
+    #[case::french(0x040C, b"Fran\xE7ais", "Français")]
+    #[case::unknown(0xFFFF, b"Caf\xE9", "Café")]
+    fn ansi_text_in_a_unicode_installer_uses_the_codepage_of_the_language_id(
+        #[case] id: u32,
+        #[case] text: &[u8],
+        #[case] expected: &str,
+    ) {
+        let version = InnoVersion::new_with_variant(5, 3, 4, 0, VersionVariant::UNICODE);
+
+        let language = read_with_id(id, &[], text, 0, version);
+
+        assert_eq!(language.license_text(), expected);
+        assert_eq!(language.info_before(), expected);
+        assert_eq!(language.info_after(), expected);
+    }
+
+    #[rstest]
+    #[case::czech(0x0405, WINDOWS_1250)]
+    #[case::russian(0x0419, WINDOWS_1251)]
+    #[case::english(0x0409, WINDOWS_1252)]
+    #[case::egyptian_arabic(0x0C01, WINDOWS_1256)]
+    #[case::japanese(0x0411, SHIFT_JIS)]
+    #[case::simplified_chinese(0x0804, GBK)]
+    #[case::traditional_chinese(0x0404, BIG5)]
+    #[case::serbian_latin(0x081A, WINDOWS_1250)]
+    #[case::serbian_cyrillic(0x0C1A, WINDOWS_1251)]
+    #[case::none(0, WINDOWS_1252)]
+    fn the_codepage_comes_from_the_language_id_when_none_is_given(
+        #[case] id: u32,
+        #[case] expected: &'static Encoding,
+    ) {
+        // A script could set `LanguageCodePage` to 0 to offer a language on every system
+        assert_eq!(read_with_id(id, &[], &[], 0, ANSI).codepage(), expected);
+        assert_eq!(
+            read_with_id(id, &[], &[], 1257, ANSI).codepage().name(),
+            "windows-1257"
+        );
+    }
+
+    #[test]
+    fn the_codepage_comes_from_the_language_id_before_4_2_2() {
+        let mut bytes = vec![0; size_of::<u32>()]; // Name
+        bytes.extend(b"\x07\0\0\0\xC8e\x9Atina");
+        bytes.extend([0; 8 * size_of::<u32>()]); // Fonts, data and texts
+        bytes.extend(0x0405_u32.to_le_bytes()); // Language ID
+        bytes.extend([0; 4 * size_of::<u32>()]); // Font sizes
+
+        let mut reader = bytes.as_slice();
+        let language = Language::read(&mut reader, InnoVersion::new(4, 2, 1, 0)).unwrap();
+
+        assert!(reader.is_empty(), "{} bytes were not read", reader.len());
+        assert_eq!(language.codepage(), WINDOWS_1250);
+        assert_eq!(language.language_name(), "Čeština");
     }
 
     #[rstest]

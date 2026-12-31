@@ -85,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Language::license_text`, `Language::info_before` and `Language::info_after` are now decoded
   according to their byte order mark, which is removed, or with the language's codepage if they have
   none and are not valid UTF-8. Previously, they were empty unless they were valid UTF-8. ([#217])
+- When an installer does not say which codepage a language uses, it is now the one that Windows uses
+  for the language's ID. This applies to installers before 4.2.2, to languages whose
+  `LanguageCodePage` is 0, and to license and info texts in Unicode installers. Previously, such text
+  was decoded as Windows-1252, which gave `Èeština` for `Čeština`. ([#268])
 - `RegistryEntry::value` is now decoded. Previously, a value from a Unicode installer had a NUL after
   each ASCII character, or was empty if it held most other characters, and a value from an ANSI
   installer was empty unless it happened to be valid UTF-8. A binary value is a character from U+0000
@@ -156,3 +160,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#254]: https://github.com/russellbanks/inno/pull/254
 [#255]: https://github.com/russellbanks/inno/pull/255
 [#260]: https://github.com/russellbanks/inno/pull/260
+[#268]: https://github.com/russellbanks/inno/pull/268

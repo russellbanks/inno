@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `InnoError::TooManyKdfIterations` rather than tying up the CPU. ([#249])
 - `Header::password_hash` and `Header::password_salt`, which installers before 6.4 check a password
   against. ([#249])
+- `RegistryValueType` is now exported from `inno::entry`, so the type that `RegistryEntry::type`
+  returns can be named. ([#217])
 - `innex --password`, for installers that encrypt their setup data or files. The password can also
   come from the `INNEX_PASSWORD` environment variable, which keeps it out of process listings. A
   password from there is used only for installers that need one. If it is not valid Unicode, or
@@ -54,6 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InnoError::Encrypted` now means that an encrypted file was read without a password, or without
   the `decrypt` feature. ([#249])
 
+- **Breaking:** `PascalString::as_str` now returns `Option<&str>`, which is `None` for a string that
+  has not been decoded. `PascalString::into_string` now decodes such a string as Windows-1252, as its
+  `Display` and `Debug` already did. ([#217])
+- `Language::data`, `Permission::as_str`, `Directory::permissions` and `RegistryEntry::permissions`,
+  which are binary data, now have a character from U+0000 to U+00FF for each byte. Previously, they
+  were empty unless the data happened to be valid UTF-8. innex shows permissions and binary registry
+  values as hex. ([#217])
+
 ### Removed
 
 - **Breaking:** `File::normalized_destination`. Use `File::destination()` and then
@@ -66,6 +76,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Language::language_name` is now decoded as UTF-16 for ANSI installers from 4.2.2. Previously, it
+  was decoded with the language's codepage, which gave `E\0n\0g\0l\0i\0s\0h\0` for `English`.
+  ([#217])
+- A string with a sequence that is malformed in its codepage is no longer returned as empty. Each
+  such sequence is now replaced with U+FFFD, and the rest of the string is kept. As this can give
+  two files the same path, innex numbers the second, such as `foo (2).txt`, and warns. ([#217])
+- `Language::license_text`, `Language::info_before` and `Language::info_after` are now decoded
+  according to their byte order mark, which is removed, or with the language's codepage if they have
+  none and are not valid UTF-8. Previously, they were empty unless they were valid UTF-8. ([#217])
+- `RegistryEntry::value` is now decoded. Previously, a value from a Unicode installer had a NUL after
+  each ASCII character, or was empty if it held most other characters, and a value from an ANSI
+  installer was empty unless it happened to be valid UTF-8. A binary value is a character from U+0000
+  to U+00FF for each byte. ([#217])
 - Headers from 4.1.5 to 4.2.4 that use LZMA compression are now read as `Compression::LZMA1`.
   Previously, these were read as `Compression::Unknown`. ([#240])
 - `.bin` slices written by Inno Setup 6.5.2 and later, which begin `idskb32` and record a 64-bit
@@ -119,6 +142,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [Unreleased]: https://github.com/russellbanks/inno/compare/v0.7.6...HEAD
 [#213]: https://github.com/russellbanks/inno/issues/213
+[#217]: https://github.com/russellbanks/inno/issues/217
 [#223]: https://github.com/russellbanks/inno/pull/223
 [#226]: https://github.com/russellbanks/inno/pull/226
 [#227]: https://github.com/russellbanks/inno/pull/227

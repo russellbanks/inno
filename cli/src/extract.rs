@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::{self, File},
     io::{self, BufWriter, Read, Seek, Write},
@@ -53,11 +54,24 @@ pub fn run<R: Read + Seek>(
         )
         .with_message(format!("Extracting files to {}", destination.display()));
 
+    let mut lossy_paths = LossyPaths::default();
+
     while let Some(file) = files.next() {
         let (entry, mut reader) = file?;
 
         if let Some(relative_path) = output_path(entry.file(), &progress) {
-            let path = relative_path.join_onto(destination);
+            let claimed = lossy_paths.claim(relative_path.as_path());
+            let path = destination.join(&claimed);
+            if claimed != relative_path.as_path() {
+                // Unlike `ProgressBar::println`, this prints even when stderr is not a terminal
+                progress.suspend(|| {
+                    eprintln!(
+                        "Warning: extracting {relative_path} to {}, because another file was \
+                         already extracted there",
+                        path.display()
+                    );
+                });
+            }
             progress.set_message(relative_path.to_string());
             write_file(&path, &mut reader, entry.file_location().file_time().into())
                 .with_context(|| format!("extracting {}", path.display()))?;
@@ -83,6 +97,56 @@ fn output_path(file: &inno::entry::File, progress: &ProgressBar) -> Option<Relat
             None
         }
     }
+}
+
+/// The paths containing U+FFFD that files have been extracted to, so that no two files share one.
+///
+/// Each sequence that is malformed in the installer's codepage decodes to U+FFFD, so files with
+/// different names in the installer can have the same path here.
+///
+/// The keys are in lowercase, as Windows ignores case in paths. Each value is how many files have
+/// asked for that path.
+#[derive(Default)]
+struct LossyPaths(HashMap<String, usize>);
+
+impl LossyPaths {
+    /// Returns the path to extract a file to, given the `path` it asks for.
+    ///
+    /// This is `path` itself unless it contains U+FFFD and is taken, in which case its file name
+    /// is numbered, such as `foo (2).txt`.
+    fn claim(&mut self, path: &Path) -> PathBuf {
+        let key = |path: &Path| path.to_string_lossy().to_lowercase();
+
+        if !path.to_string_lossy().contains(char::REPLACEMENT_CHARACTER) {
+            return path.to_path_buf();
+        }
+
+        let mut claimed = path.to_path_buf();
+        // Starting from the last number used keeps this fast when many files ask for one path
+        let mut count = self.0.get(&key(path)).copied().unwrap_or(0) + 1;
+        if count > 1 {
+            claimed = numbered_path(path, count);
+            while self.0.contains_key(&key(&claimed)) {
+                count += 1;
+                claimed = numbered_path(path, count);
+            }
+        }
+
+        self.0.insert(key(&claimed), 1);
+        self.0.insert(key(path), count);
+        claimed
+    }
+}
+
+/// Returns `path` with ` (number)` after its file stem.
+fn numbered_path(path: &Path, number: usize) -> PathBuf {
+    let mut name = path.file_stem().map(OsString::from).unwrap_or_default();
+    name.push(format!(" ({number})"));
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    path.with_file_name(name)
 }
 
 /// Streams `reader` into the file at `path`, creating its directory if needed, and sets its
@@ -132,7 +196,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use super::{part_path, write_file};
+    use super::{LossyPaths, part_path, write_file};
 
     /// A fresh, empty directory for one test.
     fn test_dir(name: &str) -> PathBuf {
@@ -210,6 +274,64 @@ mod tests {
 
         assert_eq!(fs::read(&path).unwrap(), b"new");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Claims each of `paths` in turn, and returns where each file is extracted to.
+    fn claim_all<const N: usize>(paths: [&str; N]) -> [PathBuf; N] {
+        let mut lossy_paths = LossyPaths::default();
+        paths.map(|path| lossy_paths.claim(Path::new(path)))
+    }
+
+    #[test]
+    fn lossy_paths_that_are_the_same_are_numbered() {
+        assert_eq!(
+            claim_all(["app/\u{FFFD}.txt", "app/\u{FFFD}.txt", "app/\u{FFFD}.txt"]),
+            [
+                "app/\u{FFFD}.txt",
+                "app/\u{FFFD} (2).txt",
+                "app/\u{FFFD} (3).txt"
+            ]
+            .map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn lossy_paths_without_an_extension_are_numbered() {
+        assert_eq!(
+            claim_all(["\u{FFFD}/readme", "\u{FFFD}/readme"]),
+            ["\u{FFFD}/readme", "\u{FFFD}/readme (2)"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn numbered_lossy_paths_avoid_other_files() {
+        // Whichever comes first, the numbered path or a file that really has that name
+        assert_eq!(
+            claim_all(["\u{FFFD} (2).txt", "\u{FFFD}.txt", "\u{FFFD}.txt"]),
+            ["\u{FFFD} (2).txt", "\u{FFFD}.txt", "\u{FFFD} (3).txt"].map(PathBuf::from)
+        );
+        assert_eq!(
+            claim_all(["\u{FFFD}.txt", "\u{FFFD}.txt", "\u{FFFD} (2).txt"]),
+            ["\u{FFFD}.txt", "\u{FFFD} (2).txt", "\u{FFFD} (2) (2).txt"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn lossy_paths_that_differ_only_in_case_are_numbered() {
+        // Windows would open the same file for both
+        assert_eq!(
+            claim_all(["\u{FFFD}/A.txt", "\u{FFFD}/a.TXT"]),
+            ["\u{FFFD}/A.txt", "\u{FFFD}/a (2).TXT"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn paths_that_are_not_lossy_are_not_numbered() {
+        // An installer can list a file twice, such as once per architecture, and the last one wins
+        assert_eq!(
+            claim_all(["app/foo.dll", "app/foo.dll"]),
+            ["app/foo.dll", "app/foo.dll"].map(PathBuf::from)
+        );
     }
 
     #[test]

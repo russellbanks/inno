@@ -1,4 +1,4 @@
-use std::{fmt, io};
+use std::{borrow::Cow, fmt, io};
 
 use encoding_rs::{Encoding, WINDOWS_1252};
 use zerocopy::LittleEndian;
@@ -61,16 +61,14 @@ impl PascalString {
     }
 
     /// Decodes the string using the specified codepage.
+    ///
+    /// Each sequence that is malformed in that codepage becomes U+FFFD, the replacement character.
     pub fn decode(&mut self, codepage: &'static Encoding) {
         match self {
             Self::Utf8(_) => {}
             Self::Bytes(bytes) => {
-                *self = Self::Utf8(
-                    codepage
-                        .decode_without_bom_handling_and_without_replacement(bytes)
-                        .unwrap_or_default()
-                        .into_owned(),
-                );
+                let (decoded, _had_errors) = codepage.decode_without_bom_handling(bytes);
+                *self = Self::Utf8(decoded.into_owned());
             }
         }
     }
@@ -82,6 +80,15 @@ impl PascalString {
         self
     }
 
+    /// Returns binary data as a string with a character from U+0000 to U+00FF for each byte, so that
+    /// no byte is lost.
+    pub(crate) fn into_byte_chars(self) -> String {
+        match self {
+            Self::Utf8(str) => str,
+            Self::Bytes(bytes) => bytes.into_iter().map(char::from).collect(),
+        }
+    }
+
     /// Returns `true` if the string has been decoded to UTF-8, otherwise returns `false`.
     #[must_use]
     #[inline]
@@ -89,25 +96,29 @@ impl PascalString {
         matches!(self, Self::Utf8(_))
     }
 
-    /// Returns the string as a `String` if it has been decoded, attempting to decode it as UTF-8 if
-    /// it has not.
+    /// Returns the string as a `String`, decoding it as Windows-1252 if it has not been decoded.
     #[must_use]
     pub fn into_string(self) -> String {
         match self {
             Self::Utf8(str) => str,
-            Self::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Self::Bytes(bytes) => decode_fallback(&bytes).into_owned(),
         }
     }
 
-    /// Returns the string as a string slice if it has been decoded, attempting to decode it as
-    /// UTF-8 if it has not.
+    /// Returns the string as a string slice, or `None` if it has not been decoded.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    #[inline]
+    pub const fn as_str(&self) -> Option<&str> {
         match self {
-            Self::Utf8(str) => str.as_str(),
-            Self::Bytes(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
+            Self::Utf8(str) => Some(str.as_str()),
+            Self::Bytes(_) => None,
         }
     }
+}
+
+/// Decodes bytes whose codepage is not known as Windows-1252, which has a character for every byte.
+fn decode_fallback(bytes: &[u8]) -> Cow<'_, str> {
+    WINDOWS_1252.decode_without_bom_handling(bytes).0
 }
 
 impl Default for PascalString {
@@ -120,13 +131,7 @@ impl fmt::Debug for PascalString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Utf8(str) => str.fmt(f),
-            Self::Bytes(bytes) => write!(
-                f,
-                "{:?}",
-                WINDOWS_1252
-                    .decode_without_bom_handling_and_without_replacement(bytes)
-                    .unwrap_or_default()
-            ),
+            Self::Bytes(bytes) => fmt::Debug::fmt(&decode_fallback(bytes), f),
         }
     }
 }
@@ -135,12 +140,7 @@ impl fmt::Display for PascalString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Utf8(str) => str.fmt(f),
-            Self::Bytes(bytes) => {
-                let decoded = WINDOWS_1252
-                    .decode_without_bom_handling_and_without_replacement(bytes)
-                    .unwrap_or_default();
-                decoded.fmt(f)
-            }
+            Self::Bytes(bytes) => decode_fallback(bytes).fmt(f),
         }
     }
 }
@@ -155,7 +155,37 @@ impl From<&str> for PascalString {
 mod tests {
     use std::io;
 
+    use encoding_rs::{Encoding, GBK, SHIFT_JIS, UTF_16LE, WINDOWS_1252};
+    use rstest::rstest;
+
     use super::PascalString;
+
+    #[rstest]
+    #[case::valid(UTF_16LE, b"A\0p\0p\0", "App")]
+    #[case::unpaired_surrogate(UTF_16LE, b"A\0\x3D\xD8p\0", "A\u{FFFD}p")]
+    #[case::odd_length(UTF_16LE, b"A\0p\0p", "Ap\u{FFFD}")]
+    #[case::bad_trail_byte(SHIFT_JIS, b"App \x81 v2", "App \u{FFFD} v2")]
+    #[case::missing_trail_byte(GBK, b"App \xC4", "App \u{FFFD}")]
+    #[case::unassigned(WINDOWS_1252, b"App \x81\x9D", "App \u{81}\u{9D}")]
+    fn a_bad_sequence_costs_only_itself(
+        #[case] codepage: &'static Encoding,
+        #[case] bytes: &[u8],
+        #[case] expected: &str,
+    ) {
+        let string = PascalString::Bytes(bytes.to_vec()).decoded(codepage);
+
+        assert_eq!(string.into_string(), expected);
+    }
+
+    #[test]
+    fn undecoded_bytes_read_the_same_everywhere() {
+        let string = PascalString::Bytes(b"Caf\xE9".to_vec());
+
+        assert_eq!(string.as_str(), None);
+        assert_eq!(string.to_string(), "Café");
+        assert_eq!(format!("{string:?}"), r#""Café""#);
+        assert_eq!(string.into_string(), "Café");
+    }
 
     #[test]
     fn read_sized_reads_size_bytes() {

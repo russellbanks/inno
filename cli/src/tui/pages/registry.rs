@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
-use inno::entry::RegistryEntry;
+use inno::entry::{RegistryEntry, RegistryValueType};
 
+use super::hex;
 use crate::tui::table::{Column, EntryTable};
 
 pub fn table(entries: &[RegistryEntry]) -> EntryTable<'_, RegistryEntry> {
@@ -11,9 +12,16 @@ pub fn table(entries: &[RegistryEntry]) -> EntryTable<'_, RegistryEntry> {
         vec![
             Column::new("Key", |entry| entry.key().unwrap_or_default().into()),
             Column::new("Name", |entry| entry.name().unwrap_or_default().into()),
-            Column::new("Value", |entry| entry.value().unwrap_or_default().into()),
+            Column::new("Value", |entry| {
+                let value = entry.value().unwrap_or_default();
+                if entry.r#type() == RegistryValueType::Binary {
+                    hex(value).into()
+                } else {
+                    value.into()
+                }
+            }),
             Column::new("Permissions", |entry| {
-                entry.permissions().unwrap_or_default().into()
+                hex(entry.permissions().unwrap_or_default()).into()
             }),
             Column::new("Root", |entry| {
                 Cow::Borrowed(entry.registry_root().as_str())

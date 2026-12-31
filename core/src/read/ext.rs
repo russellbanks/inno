@@ -171,6 +171,14 @@ pub trait ReadBytesExt: Read {
         Ok(PascalString::read_sized_decoded(self, size, codepage)?.map(PascalString::into_string))
     }
 
+    /// Reads binary data that is stored as a UCSD Pascal-style string, as a string with a character
+    /// from U+0000 to U+00FF for each byte.
+    fn read_binary_pascal_string(&mut self) -> Result<Option<String>> {
+        Ok(self
+            .read_pascal_string()?
+            .map(PascalString::into_byte_chars))
+    }
+
     fn read_raw_pascal_string(&mut self) -> Result<Vec<u8>> {
         let length = self.read_u32::<LittleEndian>()?;
 

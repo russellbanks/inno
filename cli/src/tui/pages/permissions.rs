@@ -1,7 +1,6 @@
-use std::borrow::Cow;
-
 use inno::entry::Permission;
 
+use super::hex;
 use crate::tui::table::{Column, EntryTable};
 
 pub fn table(permissions: &[Permission]) -> EntryTable<'_, Permission> {
@@ -9,7 +8,7 @@ pub fn table(permissions: &[Permission]) -> EntryTable<'_, Permission> {
         "Permissions",
         permissions,
         vec![Column::new("Permissions", |permission| {
-            Cow::Borrowed(permission.as_str())
+            hex(permission.as_str()).into()
         })],
     )
 }

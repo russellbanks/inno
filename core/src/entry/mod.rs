@@ -31,7 +31,7 @@ pub use language::Language;
 pub use location::{CompressionFilter, FileLocation, FileLocationFlags, SignMode};
 pub use message::{Message, MessageEntry};
 pub use permission::Permission;
-pub use registry::{RegRoot, RegistryEntry};
+pub use registry::{RegRoot, RegistryEntry, RegistryValueType};
 pub use run::{RunEntry, RunFlags, WaitCondition};
 pub use task::Task;
 pub use r#type::Type;

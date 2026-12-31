@@ -55,3 +55,23 @@ fn page<'a, T: 'a>(table: EntryTable<'a, T>) -> Box<dyn Page + 'a> {
 fn non_empty<'a, T: 'a>(table: EntryTable<'a, T>) -> Option<Box<dyn Page + 'a>> {
     (!table.is_empty()).then(|| page(table))
 }
+
+/// Writes out binary data as hex bytes, such as `01 bf ff`. `data` has a character for each byte, as
+/// `inno` returns it.
+fn hex(data: &str) -> String {
+    data.chars()
+        .map(|byte| format!("{:02x}", u32::from(byte)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hex;
+
+    #[test]
+    fn hex_is_two_digits_per_byte() {
+        assert_eq!(hex(""), "");
+        assert_eq!(hex("\0\n\u{BF}\u{FF}"), "00 0a bf ff");
+    }
+}

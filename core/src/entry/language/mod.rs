@@ -3,7 +3,7 @@ mod dialog_font;
 use std::{fmt, io};
 
 pub use dialog_font::DialogFont;
-use encoding_rs::{Encoding, UTF_16LE, WINDOWS_1252};
+use encoding_rs::{Encoding, UTF_8, UTF_16LE, WINDOWS_1252};
 use zerocopy::LE;
 
 use crate::{read::ReadBytesExt, string::PascalString, version::InnoVersion};
@@ -14,21 +14,21 @@ use crate::{read::ReadBytesExt, string::PascalString, version::InnoVersion};
 #[derive(Clone, Eq, PartialEq)]
 pub struct Language {
     /// The internal name of the language in English.
-    name: PascalString,
+    name: String,
     /// The name of the language in the language itself.
-    language_name: PascalString,
+    language_name: String,
     /// The dialog font.
     dialog_font: DialogFont,
-    title_font: PascalString,     // Obsolete
-    title_font_size: u32,         // Obsolete
-    copyright_font: PascalString, // Obsolete
-    copyright_font_size: u32,     // Obsolete
-    welcome_font: PascalString,
+    title_font: String,       // Obsolete
+    title_font_size: u32,     // Obsolete
+    copyright_font: String,   // Obsolete
+    copyright_font_size: u32, // Obsolete
+    welcome_font: String,
     welcome_font_size: u32,
-    data: PascalString,
-    license_text: PascalString,
-    info_before: PascalString,
-    info_after: PascalString,
+    data: String,
+    license_text: String,
+    info_before: String,
+    info_after: String,
     id: u32,
     codepage: &'static Encoding,
     right_to_left: bool,
@@ -41,57 +41,50 @@ impl Language {
     {
         let mut language = Self::default();
 
-        if version >= 4
-            && let Some(internal_name) = reader.read_pascal_string()?
-        {
-            language.name = internal_name;
-        }
+        // These are decoded once the codepage has been read
+        let name = if version >= 4 {
+            reader.read_pascal_string()?
+        } else {
+            None
+        };
 
-        if let Some(language_name) = reader.read_pascal_string()? {
-            language.language_name = language_name;
-        }
+        let language_name = reader.read_pascal_string()?;
 
         if version == (5, 5, 7, 1) {
             reader.discard_pascal_string()?;
         }
 
-        if let Some(dialog_font) = reader.read_pascal_string()? {
-            language.dialog_font.name = dialog_font;
-        }
+        let dialog_font = reader.read_pascal_string()?;
 
-        if version < (6, 6)
-            && let Some(title_font) = reader.read_pascal_string()?
-        {
-            language.title_font = title_font;
-        }
+        let title_font = if version < (6, 6) {
+            reader.read_pascal_string()?
+        } else {
+            None
+        };
 
-        if let Some(welcome_font) = reader.read_pascal_string()? {
-            language.welcome_font = welcome_font;
-        }
+        let welcome_font = reader.read_pascal_string()?;
 
-        if version < (6, 6)
-            && let Some(copyright_font) = reader.read_pascal_string()?
-        {
-            language.copyright_font = copyright_font;
-        }
+        let copyright_font = if version < (6, 6) {
+            reader.read_pascal_string()?
+        } else {
+            None
+        };
 
         if version >= 4
-            && let Some(data) = reader.read_pascal_string()?
+            && let Some(data) = reader.read_binary_pascal_string()?
         {
             language.data = data;
         }
 
-        if version >= (4, 0, 1) {
-            if let Some(license_text) = reader.read_pascal_string()? {
-                language.license_text = license_text;
-            }
-            if let Some(info_before) = reader.read_pascal_string()? {
-                language.info_before = info_before;
-            }
-            if let Some(info_after) = reader.read_pascal_string()? {
-                language.info_after = info_after;
-            }
-        }
+        let [license_text, info_before, info_after] = if version >= (4, 0, 1) {
+            [
+                reader.read_raw_pascal_string()?,
+                reader.read_raw_pascal_string()?,
+                reader.read_raw_pascal_string()?,
+            ]
+        } else {
+            Default::default()
+        };
 
         language.id = if version >= (6, 6) {
             reader.read_u16::<LE>()?.into()
@@ -120,13 +113,42 @@ impl Language {
             language.codepage = UTF_16LE;
         }
 
-        // Now that we have the codepage, decode the earlier strings
-        language.name.decode(language.codepage);
-        language.language_name.decode(language.codepage);
-        language.dialog_font.decode(language.codepage);
-        language.title_font.decode(language.codepage);
-        language.welcome_font.decode(language.codepage);
-        language.copyright_font.decode(language.codepage);
+        let codepage = language.codepage;
+
+        if let Some(language_name) = language_name {
+            // From 4.2.2, this is UTF-16 even in an ANSI installer. The exception is the default,
+            // which an ANSI compiler stores as the 7 bytes of `English` when no name is given.
+            //
+            // <https://github.com/jrsoftware/issrc/blob/is-5_5_9/Projects/Compile.pas#L4381>
+            // <https://github.com/jrsoftware/issrc/blob/is-5_5_9/Projects/Compile.pas#L7030>
+            let is_utf_16 = matches!(
+                &language_name,
+                PascalString::Bytes(bytes) if bytes.len().is_multiple_of(2)
+            );
+            let codepage = if version >= (4, 2, 2) && is_utf_16 {
+                UTF_16LE
+            } else {
+                codepage
+            };
+            language.language_name = language_name.decoded(codepage).into_string();
+        }
+
+        // A string that is not there keeps its default
+        for (field, string) in [
+            (&mut language.name, name),
+            (&mut language.dialog_font.name, dialog_font),
+            (&mut language.title_font, title_font),
+            (&mut language.welcome_font, welcome_font),
+            (&mut language.copyright_font, copyright_font),
+        ] {
+            if let Some(string) = string {
+                *field = string.decoded(codepage).into_string();
+            }
+        }
+
+        language.license_text = decode_text(&license_text, codepage);
+        language.info_before = decode_text(&info_before, codepage);
+        language.info_after = decode_text(&info_after, codepage);
 
         language.dialog_font.size = reader.read_u32::<LE>()?;
 
@@ -200,7 +222,9 @@ impl Language {
         self.copyright_font.as_str()
     }
 
-    /// Returns the data associated with the language, if available.
+    /// Returns the language's compiled messages, if available.
+    ///
+    /// These are binary data, with a character from U+0000 to U+00FF for each byte.
     #[must_use]
     #[inline]
     pub fn data(&self) -> &str {
@@ -272,6 +296,30 @@ impl Language {
     }
 }
 
+/// Decodes a license or info text.
+///
+/// Inno Setup stores these as the bytes of the script's text file, whatever they are encoded in.
+/// From 5.3.5, when the language has a codepage, its Unicode compiler converts a text without a
+/// byte order mark from that codepage to UTF-16 with one.
+///
+/// <https://github.com/jrsoftware/issrc/blob/is-6_4_3/Projects/Src/Compiler.SetupCompiler.pas#L2187>
+fn decode_text(text: &[u8], codepage: &'static Encoding) -> String {
+    let encoding = if std::str::from_utf8(text).is_ok() {
+        UTF_8
+    } else if codepage == UTF_16LE {
+        // Without a byte order mark, this is ANSI text even in a Unicode installer. Its codepage
+        // depends on the language ID, which is not looked up, so this is right only for Western
+        // European languages.
+        WINDOWS_1252
+    } else {
+        codepage
+    };
+
+    // A byte order mark takes precedence over `encoding`, and is removed
+    let (text, _encoding, _had_errors) = encoding.decode(text);
+    text.into_owned()
+}
+
 impl fmt::Debug for Language {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Language")
@@ -281,7 +329,10 @@ impl fmt::Debug for Language {
             .field("TitleFontName", &self.title_font())
             .field("WelcomeFontName", &self.welcome_font())
             .field("CopyrightFontName", &self.copyright_font())
-            .field("Data", &self.data())
+            .field(
+                "Data",
+                &format_args!("{} bytes", self.data().chars().count()),
+            )
             .field("LicenseText", &self.license_text())
             .field("InfoBefore", &self.info_before())
             .field("InfoAfter", &self.info_after())
@@ -304,22 +355,119 @@ impl Default for Language {
     /// <https://github.com/jrsoftware/issrc/blob/is-6_6_1/Projects/Src/Compiler.SetupCompiler.pas#L6323>
     fn default() -> Self {
         Self {
-            name: PascalString::from("default"),
-            language_name: PascalString::from("English"),
+            name: String::from("default"),
+            language_name: String::from("English"),
             dialog_font: DialogFont::default(),
-            title_font: PascalString::from("Arial"),
+            title_font: String::from("Arial"),
             title_font_size: 29,
-            welcome_font: PascalString::from("Segoe UI"),
+            welcome_font: String::from("Segoe UI"),
             welcome_font_size: 14,
-            copyright_font: PascalString::from("Arial"),
+            copyright_font: String::from("Arial"),
             copyright_font_size: 8,
-            data: PascalString::default(),
-            license_text: PascalString::default(),
-            info_before: PascalString::default(),
-            info_after: PascalString::default(),
+            data: String::new(),
+            license_text: String::new(),
+            info_before: String::new(),
+            info_after: String::new(),
             id: 1033, // English (United States)
             codepage: WINDOWS_1252,
             right_to_left: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::Language;
+    use crate::version::{InnoVersion, VersionVariant};
+
+    const ANSI: InnoVersion = InnoVersion::new(5, 5, 9, 0);
+    const UNICODE: InnoVersion = InnoVersion::new_with_variant(5, 5, 9, 0, VersionVariant::UNICODE);
+
+    /// Reads a language whose `Data` is `data`, and whose license and info texts are `text`.
+    fn read(data: &[u8], text: &[u8], codepage: u32, version: InnoVersion) -> Language {
+        let mut bytes = vec![0; 6 * size_of::<u32>()]; // Names and fonts
+        for string in [data, text, text, text] {
+            bytes.extend(u32::try_from(string.len()).unwrap().to_le_bytes());
+            bytes.extend(string);
+        }
+        bytes.extend(1041_u32.to_le_bytes()); // Language ID
+        if !version.is_unicode() {
+            bytes.extend(codepage.to_le_bytes());
+        }
+        bytes.extend([0; 4 * size_of::<u32>()]); // Font sizes
+        bytes.push(0); // Right to left
+
+        let mut reader = bytes.as_slice();
+        let language = Language::read(&mut reader, version).unwrap();
+
+        assert!(reader.is_empty(), "{} bytes were not read", reader.len());
+        language
+    }
+
+    #[rstest]
+    #[case::utf_16_bom(b"\xFF\xFEC\0a\0f\0\xE9\0", 0, UNICODE, "Café")]
+    #[case::utf_8_bom(b"\xEF\xBB\xBFCaf\xC3\xA9", 0, UNICODE, "Café")]
+    #[case::utf_8_without_bom(b"Caf\xC3\xA9", 0, UNICODE, "Café")]
+    #[case::ansi_in_a_unicode_installer(b"Caf\xE9", 0, UNICODE, "Café")]
+    #[case::ansi(b"Caf\xE9", 0, ANSI, "Café")]
+    #[case::ansi_with_a_codepage(b"\x93\xFA\x96\x7B", 932, ANSI, "日本")]
+    #[case::rtf(br"{\rtf1\ansi}", 0, UNICODE, r"{\rtf1\ansi}")]
+    fn license_and_info_texts_are_decoded(
+        #[case] text: &[u8],
+        #[case] codepage: u32,
+        #[case] version: InnoVersion,
+        #[case] expected: &str,
+    ) {
+        let language = read(&[], text, codepage, version);
+
+        assert_eq!(language.license_text(), expected);
+        assert_eq!(language.info_before(), expected);
+        assert_eq!(language.info_after(), expected);
+    }
+
+    #[rstest]
+    #[case::utf_16_in_an_ansi_installer(b"\xE2\x05\xD1\x05", 1255, ANSI, "עב")]
+    #[case::utf_16_from_4_2_2(b"\xE9\0", 1252, InnoVersion::new(4, 2, 2, 0), "é")]
+    #[case::default_in_an_ansi_installer(b"English", 1252, ANSI, "English")]
+    #[case::utf_16_in_a_unicode_installer(b"\xE2\x05\xD1\x05", 0, UNICODE, "עב")]
+    fn the_language_name_is_utf_16_unless_it_is_the_ansi_default(
+        #[case] name: &[u8],
+        #[case] codepage: u32,
+        #[case] version: InnoVersion,
+        #[case] expected: &str,
+    ) {
+        let mut bytes = vec![0; size_of::<u32>()]; // Name
+        bytes.extend(u32::try_from(name.len()).unwrap().to_le_bytes());
+        bytes.extend(name);
+        bytes.extend([0; 8 * size_of::<u32>()]); // Fonts, data and texts
+        bytes.extend(1033_u32.to_le_bytes()); // Language ID
+        bytes.extend(codepage.to_le_bytes());
+        bytes.extend([0; 32]); // The rest of the entry
+
+        let language = Language::read(bytes.as_slice(), version).unwrap();
+
+        assert_eq!(language.language_name(), expected);
+    }
+
+    #[test]
+    fn the_language_name_is_ansi_before_4_2_2() {
+        let mut bytes = vec![0; size_of::<u32>()]; // Name
+        bytes.extend(b"\x01\0\0\0\xE9");
+        bytes.extend([0; 64]); // The rest of the entry
+
+        let language = Language::read(bytes.as_slice(), InnoVersion::new(4, 2, 1, 0)).unwrap();
+
+        assert_eq!(language.language_name(), "é");
+    }
+
+    #[rstest]
+    #[case(ANSI)]
+    #[case(UNICODE)]
+    fn data_is_a_character_per_byte(#[case] version: InnoVersion) {
+        let language = read(&[b'I', 0x00, 0x81, 0xFF], &[], 0, version);
+
+        assert_eq!(language.data(), "I\0\u{81}\u{FF}");
     }
 }

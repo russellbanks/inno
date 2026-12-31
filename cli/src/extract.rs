@@ -6,6 +6,7 @@ use std::{
     time::SystemTime,
 };
 
+use anstream::eprintln;
 use anyhow::Context;
 use indicatif::{ProgressBar, ProgressStyle};
 use inno::{
@@ -77,7 +78,8 @@ fn output_path(file: &inno::entry::File, progress: &ProgressBar) -> Option<Relat
         Ok(relative_path) => Some(relative_path),
         Err(PathError::Empty) => None,
         Err(error) => {
-            progress.println(format!("Skipping {file_destination}: {error}"));
+            // Unlike `ProgressBar::println`, this prints even when stderr is not a terminal
+            progress.suspend(|| eprintln!("Warning: skipping {file_destination}: {error}"));
             None
         }
     }

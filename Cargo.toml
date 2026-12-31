@@ -14,7 +14,7 @@ name = "innex"
 members = ["core"]
 
 [workspace.package]
-version = "0.7.6"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.93"
 repository = "https://github.com/russellbanks/inno"
@@ -29,7 +29,7 @@ crossterm = "0.29.0"
 # faster than flate2's default backend, without choosing a backend for the library's other users.
 flate2 = { version = "1.0.29", features = ["zlib-rs"] }
 indicatif = "0.18"
-inno = { version = "0.7.6", path = "core", features = ["chrono", "decrypt", "extract"] }
+inno = { version = "0.8.0", path = "core", features = ["chrono", "decrypt", "extract"] }
 ratatui = { version = "0.29.0", default-features = false, features = ["crossterm"] }
 regex = "1.12.3"
 

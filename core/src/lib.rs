@@ -15,7 +15,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-inno = "0.7"
+inno = "0.8"
 ```
 
 Then, open an installer and inspect its contents:
